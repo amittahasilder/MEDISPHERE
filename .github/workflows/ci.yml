@@ -1,0 +1,130 @@
+name: MediSphere CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-security-build:
+    name: Quality, Security, Unit Tests & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CI: "true"
+      APP_ENV: "test"
+      CLINICAL_AI_ENABLED: "false"
+      LIVE_MEDICAL_SERVICES_ENABLED: "false"
+      LIVE_PAYMENTS_ENABLED: "false"
+      BKASH_LIVE_ENABLED: "false"
+      SSLCOMMERZ_LIVE_ENABLED: "false"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+
+      - name: Install dependencies (reproducible)
+        run: npm ci
+
+      - name: Run local secret & privacy scan
+        run: npm run security:scan
+
+      - name: Validate Prisma schema & generate client
+        run: |
+          npm run prisma:validate
+          npm run prisma:generate
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run strict TypeScript check
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm run test:unit
+
+      - name: Run dependency security audits
+        run: |
+          npm audit
+          npm audit --omit=dev
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Verify no server secrets entered browser bundle
+        run: npm run security:bundle
+
+  database-rls-integration:
+    name: PostgreSQL 19 RLS & Isolation Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: quality-security-build
+
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_ephemeral_postgres_admin
+          POSTGRES_DB: postgres
+          POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      CI: "true"
+      MEDISPHERE_CI_EPHEMERAL_DB: "true"
+      CI_PG_HOST: "127.0.0.1"
+      CI_PG_PORT: "5432"
+      CI_PG_ADMIN_USER: "postgres"
+      CI_PG_ADMIN_PASSWORD: "ci_ephemeral_postgres_admin"
+      APP_ENV: "test"
+      CLINICAL_AI_ENABLED: "false"
+      LIVE_MEDICAL_SERVICES_ENABLED: "false"
+      LIVE_PAYMENTS_ENABLED: "false"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+
+      - name: Install dependencies (reproducible)
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npm run prisma:generate
+
+      - name: Provision isolated ephemeral CI test database & roles
+        run: node scripts/db/provision-ci.mjs
+
+      - name: Apply versioned Prisma migrations to ephemeral test DB
+        run: npm run prisma:migrate:test
+
+      - name: Run PostgreSQL 19 multi-tenant RLS integration tests
+        run: npm run test:integration

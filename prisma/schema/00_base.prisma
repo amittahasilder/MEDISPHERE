@@ -1,0 +1,21 @@
+// =============================================================================
+// MediSphere Modular Prisma 7 Schema — Base Configuration (00_base.prisma)
+// =============================================================================
+// Datasource URL and shadowDatabaseUrl are configured exclusively in
+// `prisma.config.ts` using migration-only credentials (`.env.prisma`).
+//
+// All tables follow MediSphere database standards:
+// - UUID primary keys (`@db.Uuid`)
+// - UTC timestamps (`@db.Timestamptz(6)`)
+// - Exact integer minor-unit BDT paisa (`BigInt`) for future monetary fields
+// - Explicit record ownership & versioned migrations
+// - PostgreSQL Row-Level Security (RLS) enforced on tenant-scoped tables
+
+generator client {
+  provider = "prisma-client"
+  output   = "../../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}

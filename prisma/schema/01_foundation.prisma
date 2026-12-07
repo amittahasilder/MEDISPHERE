@@ -1,0 +1,102 @@
+// =============================================================================
+// MediSphere Modular Prisma 7 Schema — STEP 03 Foundation Models
+// =============================================================================
+// Scope Discipline (STEP 03):
+// Contains ONLY the minimal non-speculative database foundation required for
+// baseline migrations, multi-tenant RLS isolation verification, and immutable
+// security/platform audit logging.
+//
+// Deliberately deferred to prevent speculative or destructive migrations:
+// - Auth provider tables (users/sessions/accounts) -> STEP 04 after auth library selection
+// - Subscriptions, billing & double-entry ledger tables -> STEP 05
+// - Appointments, consultations, clinical records, prescriptions, consent -> STEP 06+
+//
+// See `prisma/schema/README.md` and `docs/DATABASE_ARCHITECTURE.md` for all
+// 17 documented domain schema boundaries.
+
+enum TenantWorkspaceStatus {
+  ACTIVE
+  SUSPENDED
+  ARCHIVED
+}
+
+enum AuditEventCategory {
+  AUTHENTICATION
+  AUTHORIZATION
+  CLINICAL_ACCESS
+  DOCTOR_VERIFICATION
+  SUBSCRIPTION
+  BILLING_LEDGER
+  ADMINISTRATION
+  SAFETY_GATE
+}
+
+/// Platform-wide non-sensitive configuration/schema baseline metadata.
+model PlatformMetadata {
+  key       String   @id @db.VarChar(120)
+  value     String
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("platform_metadata")
+}
+
+/// Minimal foundational tenant workspace boundary anchor.
+/// Protected by PostgreSQL FORCE ROW LEVEL SECURITY for runtime queries.
+/// Extended/linked by organization membership models in STEP 04+.
+model TenantWorkspace {
+  id          String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  slug        String                @unique @db.VarChar(120)
+  displayName String                @map("display_name") @db.VarChar(200)
+  status      TenantWorkspaceStatus @default(ACTIVE)
+  createdAt   DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  settings    TenantScopedSetting[]
+  auditEvents AuditEvent[]
+
+  @@index([status])
+  @@map("tenant_workspaces")
+}
+
+/// Tenant-owned configuration entries demonstrating strict per-tenant ownership
+/// and PostgreSQL FORCE ROW LEVEL SECURITY read/write isolation.
+model TenantScopedSetting {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  settingKey      String   @map("setting_key") @db.VarChar(120)
+  settingValue    Json     @map("setting_value")
+  createdByUserId String   @map("created_by_user_id") @db.Uuid
+  updatedByUserId String   @map("updated_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant TenantWorkspace @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, settingKey], map: "tenant_scoped_settings_tenant_key_unique")
+  @@index([tenantId], map: "tenant_scoped_settings_tenant_id_idx")
+  @@map("tenant_scoped_settings")
+}
+
+/// Append-only platform & tenant security audit log.
+/// Protected by PostgreSQL immutability trigger (no UPDATE/DELETE) and RLS.
+model AuditEvent {
+  id          String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  category    AuditEventCategory
+  action      String             @db.VarChar(120)
+  actorUserId String?            @map("actor_user_id") @db.Uuid
+  actorScope  String             @map("actor_scope") @db.VarChar(40)
+  tenantId    String?            @map("tenant_id") @db.Uuid
+  targetType  String             @map("target_type") @db.VarChar(80)
+  targetId    String             @map("target_id") @db.VarChar(120)
+  requestId   String             @map("request_id") @db.VarChar(128)
+  metadata    Json?
+  occurredAt  DateTime           @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  tenant TenantWorkspace? @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, occurredAt], map: "audit_events_tenant_occurred_idx")
+  @@index([actorUserId, occurredAt], map: "audit_events_actor_occurred_idx")
+  @@index([category, occurredAt], map: "audit_events_category_occurred_idx")
+  @@index([requestId], map: "audit_events_request_id_idx")
+  @@map("audit_events")
+}
