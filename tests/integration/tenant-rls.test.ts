@@ -106,14 +106,15 @@ describe("PostgreSQL 19 multi-tenant RLS isolation & runtime security", () => {
     }
 
     if (migratorDb) {
-      // Remove synthetic tenant workspaces (audit_events are intentionally append-only immutable)
-      await migratorDb.prisma.$executeRaw`
-        DELETE FROM public.tenant_workspaces
-        WHERE id IN (${ORG_A_ID}::uuid, ${ORG_B_ID}::uuid)
-          AND NOT EXISTS (
-            SELECT 1 FROM public.audit_events ae WHERE ae.tenant_id = tenant_workspaces.id
-          )
-      `;
+      // Archive ORG_A (retains immutable audit_events protected by ON DELETE RESTRICT)
+      // and delete ORG_B (no audit events attached)
+      await migratorDb.prisma.tenantWorkspace.update({
+        where: { id: ORG_A_ID },
+        data: { status: "ARCHIVED" },
+      });
+      await migratorDb.prisma.tenantWorkspace.delete({
+        where: { id: ORG_B_ID },
+      });
       await migratorDb.disconnect();
     }
 
@@ -496,5 +497,102 @@ describe("PostgreSQL 19 multi-tenant RLS isolation & runtime security", () => {
         WHERE id = ${createdEvent.id}::uuid
       `,
     ).rejects.toThrow();
+  });
+
+  it("enforces relational check constraints and blocks runtime access to _prisma_migrations and workspace writes", async () => {
+    // 1. Blank settingKey must be rejected by PostgreSQL CHECK constraint
+    await expect(
+      withTenantTransaction(
+        appDbSingleConnPool.prisma,
+        {
+          actorUserId: ACTOR_A_ID,
+          organizationId: ORG_A_ID,
+          actorScope: "ORGANIZATION_MEMBER",
+          requestId: `req-chk-${RUN_SUFFIX}`,
+        },
+        async (tx) =>
+          tx.tenantScopedSetting.create({
+            data: {
+              tenantId: ORG_A_ID,
+              settingKey: "   ",
+              settingValue: { blank: true },
+              createdByUserId: ACTOR_A_ID,
+              updatedByUserId: ACTOR_A_ID,
+            },
+          }),
+      ),
+    ).rejects.toThrow();
+
+    // 2. Runtime role cannot access Prisma migration history table
+    await expect(
+      appDbSingleConnPool.prisma.$queryRawUnsafe(
+        "SELECT id FROM public._prisma_migrations LIMIT 1",
+      ),
+    ).rejects.toThrow();
+
+    // 3. Runtime role cannot directly insert a tenant_workspace
+    await expect(
+      withTenantTransaction(
+        appDbSingleConnPool.prisma,
+        {
+          actorUserId: ACTOR_A_ID,
+          organizationId: ORG_A_ID,
+          actorScope: "ORGANIZATION_MEMBER",
+          requestId: `req-ws-write-${RUN_SUFFIX}`,
+        },
+        async (tx) =>
+          tx.tenantWorkspace.create({
+            data: {
+              slug: `unauthorized-ws-${RUN_SUFFIX}`,
+              displayName: "Unauthorized Runtime Workspace",
+            },
+          }),
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("isolates tenant-scoped audit_events across organizations", async () => {
+    const orgAAudit = await withTenantTransaction(
+      appDbSingleConnPool.prisma,
+      {
+        actorUserId: ACTOR_A_ID,
+        organizationId: ORG_A_ID,
+        actorScope: "ORGANIZATION_MEMBER",
+        requestId: `req-audit-a-${RUN_SUFFIX}`,
+      },
+      async (tx) =>
+        tx.auditEvent.create({
+          data: {
+            category: "AUTHORIZATION",
+            action: "TENANT_A_SETTING_VIEW",
+            actorUserId: ACTOR_A_ID,
+            actorScope: "ORGANIZATION_MEMBER",
+            tenantId: ORG_A_ID,
+            targetType: "tenant_scoped_settings",
+            targetId: RUN_SUFFIX,
+            requestId: `req-audit-a-${RUN_SUFFIX}`,
+            metadata: { synthetic: true },
+          },
+        }),
+    );
+
+    expect(orgAAudit.tenantId).toBe(ORG_A_ID);
+
+    // Organization B must NOT see Organization A's audit events
+    const orgBVisibleAudits = await withTenantTransaction(
+      appDbSingleConnPool.prisma,
+      {
+        actorUserId: ACTOR_B_ID,
+        organizationId: ORG_B_ID,
+        actorScope: "ORGANIZATION_MEMBER",
+        requestId: `req-audit-b-read-${RUN_SUFFIX}`,
+      },
+      async (tx) =>
+        tx.auditEvent.findMany({
+          where: { id: orgAAudit.id },
+        }),
+    );
+
+    expect(orgBVisibleAudits).toEqual([]);
   });
 });

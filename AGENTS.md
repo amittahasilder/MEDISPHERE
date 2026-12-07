@@ -46,6 +46,9 @@ After every successfully completed development step:
 
 - **Never push** broken, incomplete, or unverified implementation phases.
 - **Never bypass** failed tests, lint/typecheck failures, security audits, or secret-scanning checks.
+- **Never ask the owner** to manually commit or push after every verified step — run the release gate, commit, push to the configured private `origin` remote, and report the commit hash and push status automatically.
+- **Never create another GitHub repository** — use the owner's configured private repository (`origin`).
+- **If authentication expires or a push fails**, stop and report the actual blocker clearly without bypassing security or force-pushing.
 - **Never commit** `.env`, `.env.local`, `.env.prisma`, `.env.test.local`, database credentials, API keys, GitHub/OAuth tokens, payment credentials, private keys/certificates, database dumps, local logs, real patient information, or medical documents containing personal information.
 - **Never change** repository visibility from `PRIVATE` to `PUBLIC` or add a public license without explicit owner approval.
 - **Never enable** Clinical AI (`CLINICAL_AI_ENABLED`), live medical services (`LIVE_MEDICAL_SERVICES_ENABLED`), or live payments (`LIVE_PAYMENTS_ENABLED`) without formal safety, clinical, merchant, and test sign-off.
