@@ -1,0 +1,179 @@
+// =============================================================================
+// MediSphere Modular Prisma 7 Schema — Identity, Sessions, MFA & Rate Limiting
+// (10_identity_auth.prisma — STEP 04)
+// =============================================================================
+// Aligned with Better Auth 1.7.30 (core + twoFactor + emailOTP + DB rateLimit)
+// using UUID primary keys (`advanced.database.generateId = "uuid"`) and UTC TIMESTAMPTZ.
+//
+// Security Invariants:
+// - Public registration NEVER grants platformRole != NONE or clinical privileges.
+// - Revoked/suspended accounts are rejected on every server session check (no stale cache).
+// - `sessions.mfa_verified_at` closes OAuth / direct-session MFA bypass vectors.
+// - `security_events` is append-only immutable (enforced by PostgreSQL trigger).
+
+enum AccountLifecycleStatus {
+  ACTIVE
+  SUSPENDED
+  DEACTIVATED
+}
+
+enum PlatformAdminRole {
+  NONE
+  PLATFORM_ADMIN
+  COMPLIANCE_ADMIN
+  FINANCE_ADMIN
+  SUPPORT_AGENT
+}
+
+enum SecurityEventSeverity {
+  INFO
+  WARNING
+  HIGH
+  CRITICAL
+}
+
+model User {
+  id               String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name             String                 @db.VarChar(160)
+  email            String                 @unique @db.VarChar(320)
+  emailVerified    Boolean                @default(false) @map("email_verified")
+  image            String?                @db.VarChar(1024)
+  twoFactorEnabled Boolean                @default(false) @map("two_factor_enabled")
+  accountStatus    AccountLifecycleStatus @default(ACTIVE) @map("account_status")
+  platformRole     PlatformAdminRole      @default(NONE) @map("platform_role")
+  mfaEnforced      Boolean                @default(false) @map("mfa_enforced")
+  suspendedAt      DateTime?              @map("suspended_at") @db.Timestamptz(6)
+  suspendedReason  String?                @map("suspended_reason") @db.VarChar(500)
+  createdAt        DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  sessions                     Session[]
+  accounts                     Account[]
+  twoFactors                   TwoFactor[]
+  profile                      UserProfile?
+  doctorApplication            DoctorApplication?
+  organizationOnboardingReqs   OrganizationOnboardingRequest[]
+  securityEvents               SecurityEvent[]
+
+  @@index([accountStatus], map: "users_account_status_idx")
+  @@index([platformRole], map: "users_platform_role_idx")
+  @@map("users")
+}
+
+model Session {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  token         String    @unique @db.VarChar(255)
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(6)
+  mfaVerifiedAt DateTime? @map("mfa_verified_at") @db.Timestamptz(6)
+  ipAddress     String?   @map("ip_address") @db.VarChar(128)
+  userAgent     String?   @map("user_agent") @db.VarChar(512)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt], map: "sessions_user_expires_idx")
+  @@index([userId, revokedAt], map: "sessions_user_revoked_idx")
+  @@map("sessions")
+}
+
+model Account {
+  id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId                String    @map("user_id") @db.Uuid
+  accountId             String    @map("account_id") @db.VarChar(255)
+  providerId            String    @map("provider_id") @db.VarChar(80)
+  accessToken           String?   @map("access_token")
+  refreshToken          String?   @map("refresh_token")
+  idToken               String?   @map("id_token")
+  accessTokenExpiresAt  DateTime? @map("access_token_expires_at") @db.Timestamptz(6)
+  refreshTokenExpiresAt DateTime? @map("refresh_token_expires_at") @db.Timestamptz(6)
+  scope                 String?   @db.VarChar(512)
+  password              String?
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, accountId], map: "accounts_provider_account_unique")
+  @@index([userId], map: "accounts_user_id_idx")
+  @@map("accounts")
+}
+
+model Verification {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  identifier String   @db.VarChar(320)
+  value      String
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz(6)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([identifier], map: "verifications_identifier_idx")
+  @@index([expiresAt], map: "verifications_expires_at_idx")
+  @@map("verifications")
+}
+
+model TwoFactor {
+  id                      String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId                  String    @map("user_id") @db.Uuid
+  secret                  String
+  backupCodes             String    @map("backup_codes")
+  verified                Boolean   @default(false)
+  failedVerificationCount Int       @default(0) @map("failed_verification_count")
+  lockedUntil             DateTime? @map("locked_until") @db.Timestamptz(6)
+  createdAt               DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId], map: "two_factors_user_id_unique")
+  @@map("two_factors")
+}
+
+/// Better Auth built-in database rate-limit table.
+model RateLimit {
+  id          String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key         String @unique @db.VarChar(255)
+  count       Int
+  lastRequest BigInt @map("last_request")
+
+  @@map("rate_limits")
+}
+
+/// MediSphere persistent window-based authentication rate-limit buckets
+/// protecting both HTTP routes and server-side authentication operations.
+model AuthRateLimitBucket {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bucketKey    String    @unique @map("bucket_key") @db.VarChar(255)
+  action       String    @db.VarChar(80)
+  attemptCount Int       @default(0) @map("attempt_count")
+  windowStart  DateTime  @map("window_start") @db.Timestamptz(6)
+  blockedUntil DateTime? @map("blocked_until") @db.Timestamptz(6)
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([action, updatedAt], map: "auth_rate_limit_buckets_action_updated_idx")
+  @@index([blockedUntil], map: "auth_rate_limit_buckets_blocked_until_idx")
+  @@map("auth_rate_limit_buckets")
+}
+
+/// Append-only user & authentication security event trail (never stores passwords,
+/// OTPs, tokens, cookies, MFA secrets, recovery codes, or clinical PHI).
+model SecurityEvent {
+  id         String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId     String?               @map("user_id") @db.Uuid
+  eventType  String                @map("event_type") @db.VarChar(80)
+  severity   SecurityEventSeverity @default(INFO)
+  ipHash     String?               @map("ip_hash") @db.VarChar(128)
+  userAgent  String?               @map("user_agent") @db.VarChar(512)
+  requestId  String                @map("request_id") @db.VarChar(128)
+  metadata   Json?
+  occurredAt DateTime              @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, occurredAt], map: "security_events_user_occurred_idx")
+  @@index([eventType, occurredAt], map: "security_events_type_occurred_idx")
+  @@index([requestId], map: "security_events_request_id_idx")
+  @@map("security_events")
+}

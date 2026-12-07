@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatDhakaDateTime } from "@/lib/time";
 import { PLATFORM_MODULES } from "@/modules";
@@ -5,8 +6,9 @@ import {
   getPlansByCategory,
   type SubscriptionCategory,
 } from "@/modules/subscriptions";
-import { getServerEnv } from "@/platform/config/env";
+import { getServerEnv, isGoogleOAuthConfigured } from "@/platform/config/env";
 import { probeDatabaseReadiness } from "@/platform/db/prisma";
+import { getEmailDeliveryStatus } from "@/platform/email";
 import { getSafetyFlagSnapshot } from "@/platform/feature-flags";
 
 export const dynamic = "force-dynamic";
@@ -21,6 +23,8 @@ export default async function FoundationStatusPage() {
   const env = getServerEnv();
   const dbStatus = await probeDatabaseReadiness();
   const safetyFlags = getSafetyFlagSnapshot(env);
+  const emailStatus = getEmailDeliveryStatus(env);
+  const googleEnabled = isGoogleOAuthConfigured(env);
   const renderedAtDhaka = formatDhakaDateTime(new Date());
 
   const dbBadgeLabel =
@@ -38,7 +42,7 @@ export default async function FoundationStatusPage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-xs font-semibold tracking-wider text-teal-700 uppercase">
-              STEP 03 — Secure PostgreSQL Database Foundation
+              STEP 04 — Enterprise Authentication &amp; Identity
             </p>
             <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
               {env.APP_NAME} Engineering Status
@@ -92,6 +96,26 @@ export default async function FoundationStatusPage() {
                 }
               >
                 {dbStatus.status}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-slate-500">Email / Google OAuth</dt>
+              <dd className="font-mono text-slate-800">
+                {emailStatus.mode} / {googleEnabled ? "enabled" : "disabled"}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-slate-500">Auth &amp; Account</dt>
+              <dd className="flex gap-3">
+                <Link href="/login" className="text-teal-700 underline">
+                  /login
+                </Link>
+                <Link href="/register" className="text-teal-700 underline">
+                  /register
+                </Link>
+                <Link href="/account" className="text-teal-700 underline">
+                  /account
+                </Link>
               </dd>
             </div>
             <div className="flex justify-between gap-4">

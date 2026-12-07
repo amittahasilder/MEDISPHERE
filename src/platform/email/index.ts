@@ -1,0 +1,199 @@
+import "server-only";
+import { getServerEnv, type ServerEnv } from "@/platform/config/env";
+import { getLogger } from "@/platform/logging";
+import { LocalTestMailboxAdapter } from "./local-mailbox";
+import { SmtpEmailAdapter } from "./smtp-adapter";
+import type {
+  EmailDeliveryAdapter,
+  EmailDeliveryResult,
+  EmailDeliveryStatus,
+  EmailMessage,
+} from "./types";
+
+export { clearTestMailbox, getTestMailboxMessages } from "./local-mailbox";
+export type {
+  EmailDeliveryMode,
+  EmailDeliveryResult,
+  EmailDeliveryStatus,
+  EmailMessage,
+  EmailTemplateKind,
+} from "./types";
+
+class UnconfiguredEmailAdapter implements EmailDeliveryAdapter {
+  public readonly mode = "unconfigured" as const;
+
+  public async send(_message: EmailMessage): Promise<EmailDeliveryResult> {
+    void _message;
+    return {
+      delivered: false,
+      mode: this.mode,
+    };
+  }
+}
+
+export function getEmailDeliveryStatus(
+  env: ServerEnv = getServerEnv(),
+): EmailDeliveryStatus {
+  if (
+    env.EMAIL_LIVE_DELIVERY_ENABLED &&
+    env.EMAIL_PROVIDER === "smtp" &&
+    env.SMTP_HOST &&
+    env.SMTP_FROM
+  ) {
+    return Object.freeze({
+      mode: "live_smtp",
+      configured: true,
+      liveDeliveryEnabled: true,
+      detail: "Live SMTP email delivery is configured and enabled.",
+    });
+  }
+
+  if (
+    env.APP_ENV !== "production" &&
+    (env.EMAIL_PROVIDER === "local_test" || env.NODE_ENV === "test")
+  ) {
+    return Object.freeze({
+      mode: "local_test",
+      configured: true,
+      liveDeliveryEnabled: false,
+      detail:
+        "Isolated local/test mailbox active. Live outbound email delivery is disabled.",
+    });
+  }
+
+  return Object.freeze({
+    mode: "unconfigured",
+    configured: false,
+    liveDeliveryEnabled: false,
+    detail:
+      "Email delivery provider is unconfigured. Real email delivery remains disabled until SMTP credentials and delivery tests succeed.",
+  });
+}
+
+function resolveEmailAdapter(env: ServerEnv): EmailDeliveryAdapter {
+  const status = getEmailDeliveryStatus(env);
+
+  if (status.mode === "live_smtp" && env.SMTP_HOST && env.SMTP_FROM) {
+    return new SmtpEmailAdapter({
+      host: env.SMTP_HOST,
+      port: env.SMTP_PORT,
+      secure: env.SMTP_SECURE,
+      ...(env.SMTP_USER ? { user: env.SMTP_USER } : {}),
+      ...(env.SMTP_PASSWORD ? { password: env.SMTP_PASSWORD } : {}),
+      from: env.SMTP_FROM,
+    });
+  }
+
+  if (status.mode === "local_test") {
+    return new LocalTestMailboxAdapter();
+  }
+
+  return new UnconfiguredEmailAdapter();
+}
+
+/**
+ * Dispatches an email through the configured adapter without ever logging
+ * recipient email addresses, verification links, reset tokens, or OTP codes.
+ */
+export async function sendPlatformEmail(
+  message: EmailMessage,
+  env: ServerEnv = getServerEnv(),
+): Promise<EmailDeliveryResult> {
+  const logger = getLogger("platform.email");
+  const adapter = resolveEmailAdapter(env);
+  const result = await adapter.send(message);
+
+  logger.info(
+    {
+      templateKind: message.kind,
+      deliveryMode: result.mode,
+      delivered: result.delivered,
+    },
+    "Email delivery processed",
+  );
+
+  return result;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+export function buildVerificationEmail(params: {
+  readonly to: string;
+  readonly name: string;
+  readonly verificationUrl: string;
+  readonly token: string;
+}): EmailMessage {
+  const safeName = escapeHtml(params.name);
+  const safeUrl = escapeHtml(params.verificationUrl);
+  return {
+    kind: "EMAIL_VERIFICATION",
+    to: params.to,
+    subject: "Verify your MediSphere email address / আপনার ইমেইল যাচাই করুন",
+    text: `Hello ${params.name},\n\nPlease verify your MediSphere email address by opening the secure link below:\n${params.verificationUrl}\n\nThis link expires soon and can only be used once. If you did not register, you can safely ignore this message.`,
+    html: `<p>Hello ${safeName},</p><p>Please verify your MediSphere account by opening this single-use link:</p><p><a href="${safeUrl}">Verify Email Address</a></p><p>If you did not create a MediSphere account, you can safely ignore this email.</p>`,
+    testMeta: {
+      verificationUrl: params.verificationUrl,
+      token: params.token,
+    },
+  };
+}
+
+export function buildPasswordResetEmail(params: {
+  readonly to: string;
+  readonly name: string;
+  readonly resetUrl: string;
+  readonly token: string;
+}): EmailMessage {
+  const safeName = escapeHtml(params.name);
+  const safeUrl = escapeHtml(params.resetUrl);
+  return {
+    kind: "PASSWORD_RESET",
+    to: params.to,
+    subject: "Reset your MediSphere password / পাসওয়ার্ড রিসেট করুন",
+    text: `Hello ${params.name},\n\nA password reset was requested for your MediSphere account. Use the single-use link below:\n${params.resetUrl}\n\nAll existing active sessions will be signed out after password reset. If you did not request this, ignore this email.`,
+    html: `<p>Hello ${safeName},</p><p>A password reset was requested for your MediSphere account. Use this single-use link:</p><p><a href="${safeUrl}">Reset Password</a></p><p>All existing active sessions will be revoked once your password is updated.</p>`,
+    testMeta: {
+      resetUrl: params.resetUrl,
+      token: params.token,
+    },
+  };
+}
+
+export function buildOtpEmail(params: {
+  readonly to: string;
+  readonly otp: string;
+  readonly purpose: "EMAIL_OTP" | "TWO_FACTOR_OTP";
+  readonly purposeLabel: string;
+}): EmailMessage {
+  return {
+    kind: params.purpose,
+    to: params.to,
+    subject: `MediSphere verification code (${params.purposeLabel})`,
+    text: `Your single-use MediSphere verification code for ${params.purposeLabel} is: ${params.otp}\n\nThis code expires in 5 minutes. Never share this code with anyone.`,
+    html: `<p>Your single-use MediSphere verification code for <strong>${escapeHtml(params.purposeLabel)}</strong> is:</p><p style="font-size:20px;font-weight:bold;letter-spacing:4px;">${escapeHtml(params.otp)}</p><p>This code expires in 5 minutes. Never share it with anyone.</p>`,
+    testMeta: {
+      otp: params.otp,
+      purposeLabel: params.purposeLabel,
+    },
+  };
+}
+
+export function buildSecurityAlertEmail(params: {
+  readonly to: string;
+  readonly title: string;
+  readonly summary: string;
+}): EmailMessage {
+  return {
+    kind: "SECURITY_ALERT",
+    to: params.to,
+    subject: `MediSphere Security Notice: ${params.title}`,
+    text: `${params.title}\n\n${params.summary}\n\nIf you did not initiate this action, review your MediSphere account security settings immediately.`,
+    html: `<p><strong>${escapeHtml(params.title)}</strong></p><p>${escapeHtml(params.summary)}</p><p>If you did not initiate this action, review your MediSphere account security settings immediately.</p>`,
+  };
+}

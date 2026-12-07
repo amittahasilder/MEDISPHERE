@@ -91,6 +91,30 @@ const failClosedBooleanFlag = z.preprocess(
   }),
 );
 
+const trustedOriginsSchema = z.preprocess(
+  (value) => {
+    if (value === undefined || value === null) return [];
+    if (Array.isArray(value)) return value;
+    if (typeof value === "string") {
+      return value
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+    }
+    return value;
+  },
+  z.array(
+    z
+      .string()
+      .url("Each trusted origin must be a valid URL")
+      .refine(
+        (origin) =>
+          origin.startsWith("https://") || origin.startsWith("http://"),
+        { message: "Trusted origin must use http:// or https://" },
+      ),
+  ),
+);
+
 const serverEnvSchema = z
   .object({
     NODE_ENV: z
@@ -134,8 +158,31 @@ const serverEnvSchema = z
       "DB_IDLE_TIMEOUT_MS",
     ),
 
-    // Auth secret (enforced once authentication activates in STEP 04)
+    // Authentication & session security
     AUTH_SECRET: optionalAuthSecret,
+    TRUSTED_ORIGINS: trustedOriginsSchema,
+    TRUST_PROXY_HEADERS: failClosedBooleanFlag,
+
+    // Email delivery foundation
+    EMAIL_PROVIDER: z
+      .enum(["unconfigured", "local_test", "smtp"])
+      .default("unconfigured"),
+    EMAIL_LIVE_DELIVERY_ENABLED: failClosedBooleanFlag,
+    SMTP_HOST: optionalNonEmptyString,
+    SMTP_PORT: boundedIntEnv(587, 1, 65_535, "SMTP_PORT"),
+    SMTP_SECURE: failClosedBooleanFlag,
+    SMTP_USER: optionalNonEmptyString,
+    SMTP_PASSWORD: optionalNonEmptyString,
+    SMTP_FROM: z.preprocess(
+      (value) =>
+        typeof value === "string" && value.trim() === "" ? undefined : value,
+      z.string().trim().email("SMTP_FROM must be a valid email").optional(),
+    ),
+
+    // Google OAuth (disabled unless explicitly enabled with valid server credentials)
+    GOOGLE_OAUTH_ENABLED: failClosedBooleanFlag,
+    GOOGLE_CLIENT_ID: optionalNonEmptyString,
+    GOOGLE_CLIENT_SECRET: optionalNonEmptyString,
 
     // Fail-closed feature & safety kill switches
     CLINICAL_AI_ENABLED: failClosedBooleanFlag,
@@ -158,7 +205,6 @@ const serverEnvSchema = z
     SSLCOMMERZ_IPN_SECRET: optionalNonEmptyString,
   })
   .superRefine((env, ctx) => {
-    // Guard against accidentally reusing migration credentials as runtime credentials
     if (
       env.DATABASE_URL &&
       env.DIRECT_DATABASE_URL &&
@@ -180,8 +226,7 @@ const serverEnvSchema = z
       ctx.addIssue({
         code: "custom",
         path: ["DATABASE_URL"],
-        message:
-          "DATABASE_URL must not point to SHADOW_DATABASE_URL",
+        message: "DATABASE_URL must not point to SHADOW_DATABASE_URL",
       });
     }
 
@@ -195,6 +240,59 @@ const serverEnvSchema = z
         path: ["SHADOW_DATABASE_URL"],
         message:
           "SHADOW_DATABASE_URL must reference a dedicated shadow database distinct from DIRECT_DATABASE_URL",
+      });
+    }
+
+    // Google OAuth safety validation
+    if (env.GOOGLE_OAUTH_ENABLED) {
+      if (!env.GOOGLE_CLIENT_ID) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["GOOGLE_CLIENT_ID"],
+          message: "GOOGLE_CLIENT_ID is required when GOOGLE_OAUTH_ENABLED is true",
+        });
+      }
+      if (!env.GOOGLE_CLIENT_SECRET) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["GOOGLE_CLIENT_SECRET"],
+          message:
+            "GOOGLE_CLIENT_SECRET is required when GOOGLE_OAUTH_ENABLED is true",
+        });
+      }
+    }
+
+    // Email delivery safety validation
+    if (env.EMAIL_LIVE_DELIVERY_ENABLED) {
+      if (env.EMAIL_PROVIDER !== "smtp") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["EMAIL_PROVIDER"],
+          message:
+            'EMAIL_PROVIDER must be "smtp" when EMAIL_LIVE_DELIVERY_ENABLED is true',
+        });
+      }
+      if (!env.SMTP_HOST) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["SMTP_HOST"],
+          message: "SMTP_HOST is required when live email delivery is enabled",
+        });
+      }
+      if (!env.SMTP_FROM) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["SMTP_FROM"],
+          message: "SMTP_FROM is required when live email delivery is enabled",
+        });
+      }
+    }
+
+    if (env.APP_ENV === "production" && env.EMAIL_PROVIDER === "local_test") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["EMAIL_PROVIDER"],
+        message: "local_test email mailbox cannot be used in production",
       });
     }
 
@@ -313,6 +411,19 @@ export function parseServerEnv(
     DB_STATEMENT_TIMEOUT_MS: raw.DB_STATEMENT_TIMEOUT_MS,
     DB_IDLE_TIMEOUT_MS: raw.DB_IDLE_TIMEOUT_MS,
     AUTH_SECRET: raw.AUTH_SECRET,
+    TRUSTED_ORIGINS: raw.TRUSTED_ORIGINS,
+    TRUST_PROXY_HEADERS: raw.TRUST_PROXY_HEADERS,
+    EMAIL_PROVIDER: raw.EMAIL_PROVIDER || undefined,
+    EMAIL_LIVE_DELIVERY_ENABLED: raw.EMAIL_LIVE_DELIVERY_ENABLED,
+    SMTP_HOST: raw.SMTP_HOST,
+    SMTP_PORT: raw.SMTP_PORT,
+    SMTP_SECURE: raw.SMTP_SECURE,
+    SMTP_USER: raw.SMTP_USER,
+    SMTP_PASSWORD: raw.SMTP_PASSWORD,
+    SMTP_FROM: raw.SMTP_FROM,
+    GOOGLE_OAUTH_ENABLED: raw.GOOGLE_OAUTH_ENABLED,
+    GOOGLE_CLIENT_ID: raw.GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: raw.GOOGLE_CLIENT_SECRET,
     CLINICAL_AI_ENABLED: raw.CLINICAL_AI_ENABLED,
     LIVE_MEDICAL_SERVICES_ENABLED: raw.LIVE_MEDICAL_SERVICES_ENABLED,
     LIVE_PAYMENTS_ENABLED: raw.LIVE_PAYMENTS_ENABLED,
@@ -359,11 +470,28 @@ export function isDatabaseConfigured(env: ServerEnv = getServerEnv()): boolean {
   return Boolean(env.DATABASE_URL);
 }
 
-/**
- * Verifies that migration credentials have not leaked into the runtime environment.
- */
 export function hasMigrationCredentialsInRuntime(
   env: ServerEnv = getServerEnv(),
 ): boolean {
   return Boolean(env.DIRECT_DATABASE_URL || env.SHADOW_DATABASE_URL);
+}
+
+export function getResolvedTrustedOrigins(
+  env: ServerEnv = getServerEnv(),
+): readonly string[] {
+  const origins = new Set<string>([new URL(env.APP_URL).origin]);
+  for (const origin of env.TRUSTED_ORIGINS) {
+    origins.add(new URL(origin).origin);
+  }
+  return [...origins];
+}
+
+export function isGoogleOAuthConfigured(
+  env: ServerEnv = getServerEnv(),
+): boolean {
+  return Boolean(
+    env.GOOGLE_OAUTH_ENABLED &&
+      env.GOOGLE_CLIENT_ID &&
+      env.GOOGLE_CLIENT_SECRET,
+  );
 }

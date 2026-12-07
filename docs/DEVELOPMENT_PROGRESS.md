@@ -28,4 +28,22 @@
   - `npm.cmd audit` & `npm.cmd audit --omit=dev`: Passed (`0 vulnerabilities`).
   - `npm.cmd run build` & `npm.cmd run security:bundle`: Passed (`next@16.5.0` compiled in `893ms`, `0` server secret markers in `.next/static/`).
   - Live HTTP verification (`/` & `/api/health`): Passed (`200 OK`, `liveness: "available"`, `readiness: "ready"`, `checks.database.status: "ready"`, `2ms` latency, all safety flags `false`, zero credentials exposed).
-- **Next Milestone:** STEP 04 — Secure Authentication, Session Management, RBAC/ReBAC Authorization & Doctor BMDC Verification Foundation.
+
+## STEP 04 — Enterprise Authentication & Identity System
+- **Status:** Completed (All local verification gates passed; automatically committed and pushed to private `origin/main`)
+- **Key Deliverables Implemented:**
+  1. **Better Auth Integration (`TASK 01`):** Verified and installed stable `better-auth@1.7.30` and `nodemailer@10.6.4` (`0` vulnerabilities across both `npm.cmd audit` and `npm.cmd audit --omit=dev`; preserved narrow `@prisma/config > effect@3.22.6` override).
+  2. **Identity & Modular Prisma Schema (`TASK 02`–`03`):** Added `prisma/schema/10_identity_auth.prisma` and `11_users_profiles.prisma` (`users`, `sessions`, `accounts`, `verifications`, `two_factors`, `rate_limits`, `auth_rate_limit_buckets`, `security_events`, `user_profiles`, `doctor_applications`, `organization_onboarding_requests`). Applied versioned migration `20261207110612_enterprise_auth_identity` to `medisphere_dev` and `medisphere_test` with case-insensitive unique email index, non-blank check constraints, and statement-level `security_events` immutability trigger — preserving all existing STEP 03 RLS policies untouched.
+  3. **Auth Flows & Session Security (`TASK 04`–`05`):** Implemented registration (`PATIENT`, unverified `DOCTOR` application, pending `ORGANIZATION` onboarding; adult 18+ confirmation; no independent child signup), anti-enumeration duplicate/forgot-password/resend flows (`202 Accepted`), scrypt hashing, email verification enforcement, password reset with single-use expiring tokens & full session revocation, change password requiring recent auth, session listing, individual revocation, sign-out-other-devices, `HttpOnly`/`SameSite=Lax`/`Secure` (prod) cookies, `cookieCache: false` (immediate suspension/revocation enforcement), CSRF/trusted-origin checks, and strict redirect allowlists.
+  4. **MFA, Google OAuth & Email Delivery (`TASK 06`–`08`):** Configured TOTP MFA (`twoFactor` plugin), 10 encrypted recovery codes with rotation & recent-auth disablement, hashed `emailOTP` (`disableSignUp: true`), `sessions.mfa_verified_at` anti-bypass enforcement, conditional Google OAuth (`GOOGLE_OAUTH_ENABLED=false` by default; encrypted tokens; implicit linking disabled), and email delivery abstraction (`local_test`, `live_smtp`, `unconfigured` — live SMTP disabled by default).
+  5. **Authorization, Rate Limiting, Audit & UI (`TASK 09`–`13`):** Extended `src/platform/authz/server.ts` (`requireAuthenticatedActor`, `requireActiveAccount`, `requireVerifiedEmail`, `requireRecentAuthentication`, `requireMfa`, `requirePlatformAdmin`, `requireVerifiedDoctorClinicalPrivilege`), added local operator admin bootstrap CLI (`scripts/auth/bootstrap-admin.mjs`), persistent PostgreSQL rate limiting (`auth_rate_limit_buckets`, ignoring spoofed proxy headers by default), immutable dual-write audit/security events, and 11 responsive accessible EN/BN auth & account pages while keeping all 9 subscription plans intact and decoupled.
+- **Verification Results:**
+  - `npm.cmd run prisma:validate`, `prisma:generate`, `prisma migrate status`, `prisma:migrate:test`: Passed (`4` migrations up to date on dev & test).
+  - `npm.cmd run db:verify:roles`: Passed (all 4 least-privilege roles & `PUBLIC` revocations preserved).
+  - `npm.cmd test`: Passed — **9/9 test files, 53/53 tests** (`40` unit tests + `8` STEP 03 RLS regression tests + `5` end-to-end PostgreSQL 19 / Auth API integration suites covering all 21 required security scenarios).
+  - `npm.cmd run lint`: Passed (`0` errors, `0` warnings).
+  - `npm.cmd run typecheck`: Passed (`0` errors).
+  - `npm.cmd audit` & `npm.cmd audit --omit=dev`: Passed (`0 vulnerabilities`).
+  - `npm.cmd run build` & `npm.cmd run security:bundle`: Passed (`next@16.5.0` compiled in `2.9s`, `0` server secret markers in `.next/static/`).
+  - Live HTTP verification: Passed across `/`, `/api/health`, `/api/auth/ok`, `/api/auth/capabilities`, all 8 public auth pages (`200`), all 3 protected `/account*` redirects (`307`), and unauthenticated API denials (`401`).
+- **Next Milestone:** STEP 05 — Multi-Tenant Organization Workspaces, RBAC, ReBAC & Doctor Verification Workflows.

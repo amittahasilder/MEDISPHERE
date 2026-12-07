@@ -10,6 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import dotenv from "dotenv";
 
 const ROOT_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -25,11 +26,36 @@ const FORBIDDEN_CLIENT_MARKERS = [
   { name: "SHADOW_DATABASE_URL env reference", regex: /\bSHADOW_DATABASE_URL\b/ },
   { name: "TEST_DATABASE_URL env reference", regex: /\bTEST_DATABASE_URL\b/ },
   { name: "AUTH_SECRET env reference", regex: /\bAUTH_SECRET\b/ },
+  { name: "BETTER_AUTH_SECRET env reference", regex: /\bBETTER_AUTH_SECRET\b/ },
+  { name: "GOOGLE_CLIENT_SECRET env reference", regex: /\bGOOGLE_CLIENT_SECRET\b/ },
+  { name: "SMTP_PASSWORD env reference", regex: /\bSMTP_PASSWORD\b/ },
   { name: "PostgreSQL URI", regex: /postgres(?:ql)?:\/\//i },
   { name: "Provisioned DB role name", regex: /medisphere_(?:dev|test)_(?:app|migrator)/i },
   { name: "bKash secret key name", regex: /\bBKASH_APP_SECRET\b|\bBKASH_WEBHOOK_SECRET\b/ },
   { name: "SSLCOMMERZ secret key name", regex: /\bSSLCOMMERZ_STORE_PASSWORD\b|\bSSLCOMMERZ_IPN_SECRET\b/ },
 ];
+
+function collectRuntimeSecretValues() {
+  const envLocalPath = path.join(ROOT_DIR, ".env.local");
+  if (!fs.existsSync(envLocalPath)) return [];
+  const parsed = dotenv.parse(fs.readFileSync(envLocalPath, "utf8"));
+  const secretKeys = [
+    "AUTH_SECRET",
+    "DATABASE_URL",
+    "GOOGLE_CLIENT_SECRET",
+    "SMTP_PASSWORD",
+    "BKASH_APP_SECRET",
+    "SSLCOMMERZ_STORE_PASSWORD",
+  ];
+  const values = [];
+  for (const key of secretKeys) {
+    const val = parsed[key]?.trim();
+    if (val && val.length >= 12) {
+      values.push({ key, value: val });
+    }
+  }
+  return values;
+}
 
 function collectFiles(dir, out = []) {
   if (!fs.existsSync(dir)) return out;
@@ -53,6 +79,7 @@ function main() {
   }
 
   const files = collectFiles(STATIC_DIR);
+  const runtimeSecrets = collectRuntimeSecretValues();
   const violations = [];
 
   for (const file of files) {
@@ -61,6 +88,14 @@ function main() {
     for (const marker of FORBIDDEN_CLIENT_MARKERS) {
       if (marker.regex.test(content)) {
         violations.push({ file: rel, marker: marker.name });
+      }
+    }
+    for (const secret of runtimeSecrets) {
+      if (content.includes(secret.value)) {
+        violations.push({
+          file: rel,
+          marker: `LEAKED RUNTIME SECRET VALUE (${secret.key})`,
+        });
       }
     }
   }

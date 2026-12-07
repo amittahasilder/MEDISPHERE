@@ -105,9 +105,9 @@ const CONTENT_SECRET_RULES = [
     },
   },
   {
-    name: "Live payment gateway credential assignment",
+    name: "Live payment or auth provider credential assignment",
     regex:
-      /\b(?:BKASH_APP_SECRET|BKASH_PASSWORD|BKASH_WEBHOOK_SECRET|SSLCOMMERZ_STORE_PASSWORD|SSLCOMMERZ_IPN_SECRET)\s*=\s*([^\s#]+)/g,
+      /\b(?:BKASH_APP_SECRET|BKASH_PASSWORD|BKASH_WEBHOOK_SECRET|SSLCOMMERZ_STORE_PASSWORD|SSLCOMMERZ_IPN_SECRET|GOOGLE_CLIENT_SECRET|SMTP_PASSWORD)\s*=\s*([^\s#`'",;]+)/g,
     ignoreMatch: (_match, filePath) =>
       SYNTHETIC_TEST_AND_DOC_FILES.has(filePath),
   },

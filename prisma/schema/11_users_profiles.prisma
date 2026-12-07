@@ -1,0 +1,93 @@
+// =============================================================================
+// MediSphere Modular Prisma 7 Schema — User Profiles & Onboarding Applications
+// (11_users_profiles.prisma — STEP 04)
+// =============================================================================
+// Supports MediSphere's single global human identity holding multiple capabilities:
+// - Basic patient profile (Kids/Adult/Senior Zones are patient experiences, not
+//   separate auth systems; guardian-managed child identities arrive in STEP 06).
+// - Unverified doctor application (NEVER verified or clinically privileged by signup).
+// - Organization onboarding request (pending verification; full org RBAC in STEP 05).
+
+enum SupportedLocale {
+  EN_BD
+  BN_BD
+}
+
+enum RegistrationIntent {
+  PATIENT
+  DOCTOR
+  ORGANIZATION
+}
+
+enum DoctorVerificationStatus {
+  UNVERIFIED
+  PENDING_REVIEW
+  VERIFIED
+  SUSPENDED
+  REVOKED
+}
+
+enum OrganizationOnboardingStatus {
+  PENDING_VERIFICATION
+  APPROVED
+  REJECTED
+}
+
+enum RequestedOrganizationType {
+  CLINIC
+  HOSPITAL
+  DIAGNOSTIC_CENTER
+  CORPORATE_HEALTH
+}
+
+model UserProfile {
+  id                 String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId             String             @unique @map("user_id") @db.Uuid
+  preferredLocale    SupportedLocale    @default(EN_BD) @map("preferred_locale")
+  registrationIntent RegistrationIntent @default(PATIENT) @map("registration_intent")
+  adultConfirmedAt   DateTime?          @map("adult_confirmed_at") @db.Timestamptz(6)
+  phoneNumber        String?            @map("phone_number") @db.VarChar(32)
+  createdAt          DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_profiles")
+}
+
+/// Unverified healthcare professional application created on doctor signup.
+/// Clinical privileges remain strictly disabled until formal BMDC verification
+/// and MFA enforcement in compliance admin workflows.
+model DoctorApplication {
+  id                     String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId                 String                   @unique @map("user_id") @db.Uuid
+  bmdcRegistrationNumber String?                  @map("bmdc_registration_number") @db.VarChar(64)
+  specialty              String?                  @db.VarChar(120)
+  verificationStatus     DoctorVerificationStatus @default(UNVERIFIED) @map("verification_status")
+  reviewedAt             DateTime?                @map("reviewed_at") @db.Timestamptz(6)
+  createdAt              DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([verificationStatus], map: "doctor_applications_status_idx")
+  @@map("doctor_applications")
+}
+
+/// Restricted onboarding request created when a user registers an organization.
+/// Full multi-tenant organization workspace provisioning & RBAC arrive in STEP 05.
+model OrganizationOnboardingRequest {
+  id               String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  applicantUserId  String                       @map("applicant_user_id") @db.Uuid
+  organizationName String                       @map("organization_name") @db.VarChar(200)
+  organizationType RequestedOrganizationType    @map("organization_type")
+  status           OrganizationOnboardingStatus @default(PENDING_VERIFICATION)
+  createdAt        DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime                     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  applicant User @relation(fields: [applicantUserId], references: [id], onDelete: Cascade)
+
+  @@index([applicantUserId], map: "org_onboarding_applicant_idx")
+  @@index([status], map: "org_onboarding_status_idx")
+  @@map("organization_onboarding_requests")
+}

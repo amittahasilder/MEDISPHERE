@@ -2,10 +2,12 @@
 
 Prisma `7.10.1` loads all `*.prisma` files recursively from `prisma/schema/` (configured via `prisma.config.ts`).
 
-## Active Files in STEP 03 (Baseline Foundation)
+## Active Files in STEP 04 (Foundation + Enterprise Auth & Identity)
 
 - `00_base.prisma` — Generator (`prisma-client`, output `src/generated/prisma`) and PostgreSQL datasource declaration.
 - `01_foundation.prisma` — Minimal non-speculative baseline (`platform_metadata`, `tenant_workspaces`, `tenant_scoped_settings`, `audit_events`).
+- `10_identity_auth.prisma` — Better Auth `1.7.30` compatible identity, revocable database sessions (`mfa_verified_at`), accounts, verifications, two-factor MFA (`two_factors`), persistent database rate limits (`rate_limits`, `auth_rate_limit_buckets`), and append-only `security_events`.
+- `11_users_profiles.prisma` — User preferences (`EN_BD` / `BN_BD`), registration intent, unverified `doctor_applications`, and pending `organization_onboarding_requests`.
 
 ## Planned 17 Domain Schema Boundaries (Activated Incrementally)
 

@@ -1,4 +1,6 @@
+import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
+import { sanitizeRedirectPath } from "@/lib/redirects";
 
 const REQUEST_ID_HEADER = "x-request-id";
 
@@ -7,12 +9,14 @@ const REQUEST_ID_HEADER = "x-request-id";
  *
  * Responsibilities:
  * - Attach/propagate a correlation request ID for structured logs and error envelopes.
- * - Enforce `Cache-Control: no-store` on API routes by default.
+ * - Enforce `Cache-Control: no-store` on `/api/*` and `/account/*` routes.
+ * - Perform a fast coarse session-cookie presence redirect for `/account/*` UI routes.
  *
  * Security Invariant:
  * `proxy.ts` is NEVER the sole authentication or authorization boundary.
- * Every Route Handler, Server Action, and domain service must independently
- * enforce authentication, RBAC/ReBAC, and tenant isolation.
+ * Every `/account/*` Server Component and every protected Route Handler independently
+ * validates the live database session, revocation status, account suspension status,
+ * email verification, and MFA requirements.
  */
 export function proxy(request: NextRequest): NextResponse {
   const incomingRequestId = request.headers.get(REQUEST_ID_HEADER)?.trim();
@@ -20,6 +24,24 @@ export function proxy(request: NextRequest): NextResponse {
     incomingRequestId && incomingRequestId.length <= 128
       ? incomingRequestId
       : crypto.randomUUID();
+
+  const pathname = request.nextUrl.pathname;
+
+  if (pathname === "/account" || pathname.startsWith("/account/")) {
+    const sessionCookie = getSessionCookie(request);
+    if (!sessionCookie) {
+      const loginUrl = new URL("/login", request.url);
+      const safeNext = sanitizeRedirectPath(
+        `${pathname}${request.nextUrl.search}`,
+        "/account",
+      );
+      loginUrl.searchParams.set("next", safeNext);
+      const redirectResponse = NextResponse.redirect(loginUrl);
+      redirectResponse.headers.set(REQUEST_ID_HEADER, requestId);
+      redirectResponse.headers.set("Cache-Control", "no-store, max-age=0");
+      return redirectResponse;
+    }
+  }
 
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set(REQUEST_ID_HEADER, requestId);
@@ -32,7 +54,11 @@ export function proxy(request: NextRequest): NextResponse {
 
   response.headers.set(REQUEST_ID_HEADER, requestId);
 
-  if (request.nextUrl.pathname.startsWith("/api/")) {
+  if (
+    pathname.startsWith("/api/") ||
+    pathname === "/account" ||
+    pathname.startsWith("/account/")
+  ) {
     response.headers.set("Cache-Control", "no-store, max-age=0");
   }
 

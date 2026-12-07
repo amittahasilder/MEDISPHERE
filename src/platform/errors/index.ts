@@ -99,6 +99,24 @@ export class ConflictError extends AppError {
   }
 }
 
+export class RateLimitError extends AppError {
+  public readonly retryAfterSeconds: number;
+
+  constructor(
+    retryAfterSeconds = 60,
+    publicMessage = "Too many attempts. Please wait a few minutes and try again.",
+  ) {
+    super({
+      code: "RATE_LIMITED",
+      statusCode: 429,
+      publicMessage,
+      details: { retryAfterSeconds },
+    });
+    this.name = "RateLimitError";
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
 export class FeatureDisabledError extends AppError {
   constructor(
     featureName: string,
