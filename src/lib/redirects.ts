@@ -1,6 +1,8 @@
 const ALLOWED_REDIRECT_PREFIXES: readonly string[] = Object.freeze([
   "/",
   "/account",
+  "/organization",
+  "/admin",
   "/login",
   "/register",
   "/verify-email",

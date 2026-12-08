@@ -2,12 +2,13 @@
 
 Prisma `7.10.1` loads all `*.prisma` files recursively from `prisma/schema/` (configured via `prisma.config.ts`).
 
-## Active Files in STEP 04 (Foundation + Enterprise Auth & Identity)
+## Active Files in STEP 05 (Foundation + Auth + RBAC/ReBAC + Multi-Tenant Organizations)
 
 - `00_base.prisma` — Generator (`prisma-client`, output `src/generated/prisma`) and PostgreSQL datasource declaration.
 - `01_foundation.prisma` — Minimal non-speculative baseline (`platform_metadata`, `tenant_workspaces`, `tenant_scoped_settings`, `audit_events`).
-- `10_identity_auth.prisma` — Better Auth `1.7.30` compatible identity, revocable database sessions (`mfa_verified_at`), accounts, verifications, two-factor MFA (`two_factors`), persistent database rate limits (`rate_limits`, `auth_rate_limit_buckets`), and append-only `security_events`.
-- `11_users_profiles.prisma` — User preferences (`EN_BD` / `BN_BD`), registration intent, unverified `doctor_applications`, and pending `organization_onboarding_requests`.
+- `10_identity_auth.prisma` — Better Auth `1.7.30` compatible identity, multi-role `platform_role_assignments`, revocable database sessions (`mfa_verified_at`, `active_organization_id`, `active_branch_id`), accounts, verifications, two-factor MFA, persistent database rate limits, and append-only `security_events`.
+- `11_users_profiles.prisma` — User preferences (`EN_BD` / `BN_BD`), doctor credential verification (`doctor_applications`, append-only `doctor_verification_events`), and extended `organization_onboarding_requests`.
+- `14_organizations_memberships.prisma` — Multi-tenant `organizations` (anchored 1:1 to `tenant_workspaces`), `organization_branches`, `organization_members`, `organization_member_roles`, `organization_invitations`, `organization_settings`, and append-only `organization_verification_events` — all organization-scoped tables protected by `ENABLE` + `FORCE ROW LEVEL SECURITY`.
 
 ## Planned 17 Domain Schema Boundaries (Activated Incrementally)
 

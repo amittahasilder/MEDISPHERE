@@ -13,6 +13,7 @@ export type UserId = Brand<string, "UserId">;
 export type PatientProfileId = Brand<string, "PatientProfileId">;
 export type DoctorProfileId = Brand<string, "DoctorProfileId">;
 export type OrganizationId = Brand<string, "OrganizationId">;
+export type BranchId = Brand<string, "BranchId">;
 export type FamilyGroupId = Brand<string, "FamilyGroupId">;
 export type SubscriptionId = Brand<string, "SubscriptionId">;
 export type InvoiceId = Brand<string, "InvoiceId">;
@@ -32,9 +33,11 @@ export type ActorScope =
 
 export type PlatformRole =
   | "SUPER_ADMIN"
+  | "PLATFORM_ADMIN"
   | "COMPLIANCE_ADMIN"
   | "FINANCE_ADMIN"
-  | "SUPPORT_AGENT";
+  | "SUPPORT_AGENT"
+  | "CONTENT_MODERATOR";
 
 export type OrganizationRole =
   | "ORG_OWNER"
@@ -44,6 +47,14 @@ export type OrganizationRole =
   | "NURSE_STAFF"
   | "RECEPTIONIST"
   | "BILLING_STAFF";
+
+export type ReservedOrganizationRole =
+  | "LAB_TECHNICIAN"
+  | "PHARMACIST"
+  | "INVENTORY_MANAGER"
+  | "HR_MANAGER";
+
+export type AnyOrganizationRole = OrganizationRole | ReservedOrganizationRole;
 
 export interface PaginationParams {
   readonly limit: number;

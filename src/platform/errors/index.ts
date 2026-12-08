@@ -154,6 +154,21 @@ export interface PublicErrorPayload {
   };
 }
 
+export function isSerializationConflictError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const err = error as { code?: unknown; message?: unknown };
+  if (err.code === "P2034") return true;
+  if (
+    typeof err.message === "string" &&
+    (err.message.includes("P2034") ||
+      err.message.includes("40001") ||
+      err.message.toLowerCase().includes("could not serialize"))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Normalizes any thrown value into a safe HTTP status and sanitized JSON envelope.
  * Unknown/unexpected errors never expose stack traces, credentials, or internal details.

@@ -16,5 +16,6 @@ export default defineConfig({
     exclude: ["node_modules", ".next", "tests/e2e/**"],
     restoreMocks: true,
     clearMocks: true,
+    fileParallelism: false,
   },
 });

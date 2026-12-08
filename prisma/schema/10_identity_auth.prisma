@@ -1,15 +1,7 @@
 // =============================================================================
 // MediSphere Modular Prisma 7 Schema — Identity, Sessions, MFA & Rate Limiting
-// (10_identity_auth.prisma — STEP 04)
+// (10_identity_auth.prisma — STEP 04 + STEP 05 Multi-Role & Active Workspace)
 // =============================================================================
-// Aligned with Better Auth 1.7.30 (core + twoFactor + emailOTP + DB rateLimit)
-// using UUID primary keys (`advanced.database.generateId = "uuid"`) and UTC TIMESTAMPTZ.
-//
-// Security Invariants:
-// - Public registration NEVER grants platformRole != NONE or clinical privileges.
-// - Revoked/suspended accounts are rejected on every server session check (no stale cache).
-// - `sessions.mfa_verified_at` closes OAuth / direct-session MFA bypass vectors.
-// - `security_events` is append-only immutable (enforced by PostgreSQL trigger).
 
 enum AccountLifecycleStatus {
   ACTIVE
@@ -19,10 +11,12 @@ enum AccountLifecycleStatus {
 
 enum PlatformAdminRole {
   NONE
+  SUPER_ADMIN
   PLATFORM_ADMIN
   COMPLIANCE_ADMIN
   FINANCE_ADMIN
   SUPPORT_AGENT
+  CONTENT_MODERATOR
 }
 
 enum SecurityEventSeverity {
@@ -47,35 +41,64 @@ model User {
   createdAt        DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt        DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  sessions                     Session[]
-  accounts                     Account[]
-  twoFactors                   TwoFactor[]
-  profile                      UserProfile?
-  doctorApplication            DoctorApplication?
-  organizationOnboardingReqs   OrganizationOnboardingRequest[]
-  securityEvents               SecurityEvent[]
+  sessions                       Session[]
+  accounts                       Account[]
+  twoFactors                     TwoFactor[]
+  profile                        UserProfile?
+  doctorApplication              DoctorApplication?
+  organizationOnboardingReqs     OrganizationOnboardingRequest[]
+  securityEvents                 SecurityEvent[]
+  platformRoleAssignments        PlatformRoleAssignment[]        @relation("PlatformRoleUser")
+  grantedPlatformRoleAssignments PlatformRoleAssignment[]        @relation("PlatformRoleGrantor")
+  organizationMemberships        OrganizationMember[]
+  sentOrganizationInvitations    OrganizationInvitation[]        @relation("OrgInvitationSender")
+  acceptedOrganizationInvites    OrganizationInvitation[]        @relation("OrgInvitationAcceptor")
+  doctorVerificationReviews      DoctorVerificationEvent[]
+  orgVerificationReviews         OrganizationVerificationEvent[]
 
   @@index([accountStatus], map: "users_account_status_idx")
   @@index([platformRole], map: "users_platform_role_idx")
   @@map("users")
 }
 
+/// Supports multiple explicitly authorized platform roles per user.
+/// Never assignable via public registration or self-escalation.
+model PlatformRoleAssignment {
+  id              String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId          String            @map("user_id") @db.Uuid
+  role            PlatformAdminRole
+  grantedByUserId String?           @map("granted_by_user_id") @db.Uuid
+  reason          String?           @db.VarChar(500)
+  revokedAt       DateTime?         @map("revoked_at") @db.Timestamptz(6)
+  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user      User  @relation("PlatformRoleUser", fields: [userId], references: [id], onDelete: Cascade)
+  grantedBy User? @relation("PlatformRoleGrantor", fields: [grantedByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, role], map: "platform_role_assignments_user_role_unique")
+  @@index([userId, revokedAt], map: "platform_role_assignments_user_active_idx")
+  @@map("platform_role_assignments")
+}
+
 model Session {
-  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  userId        String    @map("user_id") @db.Uuid
-  token         String    @unique @db.VarChar(255)
-  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(6)
-  revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(6)
-  mfaVerifiedAt DateTime? @map("mfa_verified_at") @db.Timestamptz(6)
-  ipAddress     String?   @map("ip_address") @db.VarChar(128)
-  userAgent     String?   @map("user_agent") @db.VarChar(512)
-  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId               String    @map("user_id") @db.Uuid
+  token                String    @unique @db.VarChar(255)
+  expiresAt            DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt            DateTime? @map("revoked_at") @db.Timestamptz(6)
+  mfaVerifiedAt        DateTime? @map("mfa_verified_at") @db.Timestamptz(6)
+  activeOrganizationId String?   @map("active_organization_id") @db.Uuid
+  activeBranchId       String?   @map("active_branch_id") @db.Uuid
+  ipAddress            String?   @map("ip_address") @db.VarChar(128)
+  userAgent            String?   @map("user_agent") @db.VarChar(512)
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, expiresAt], map: "sessions_user_expires_idx")
   @@index([userId, revokedAt], map: "sessions_user_revoked_idx")
+  @@index([activeOrganizationId], map: "sessions_active_org_idx")
   @@map("sessions")
 }
 
@@ -131,7 +154,6 @@ model TwoFactor {
   @@map("two_factors")
 }
 
-/// Better Auth built-in database rate-limit table.
 model RateLimit {
   id          String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   key         String @unique @db.VarChar(255)
@@ -141,8 +163,6 @@ model RateLimit {
   @@map("rate_limits")
 }
 
-/// MediSphere persistent window-based authentication rate-limit buckets
-/// protecting both HTTP routes and server-side authentication operations.
 model AuthRateLimitBucket {
   id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   bucketKey    String    @unique @map("bucket_key") @db.VarChar(255)
@@ -157,8 +177,6 @@ model AuthRateLimitBucket {
   @@map("auth_rate_limit_buckets")
 }
 
-/// Append-only user & authentication security event trail (never stores passwords,
-/// OTPs, tokens, cookies, MFA secrets, recovery codes, or clinical PHI).
 model SecurityEvent {
   id         String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   userId     String?               @map("user_id") @db.Uuid

@@ -197,3 +197,44 @@ export function buildSecurityAlertEmail(params: {
     html: `<p><strong>${escapeHtml(params.title)}</strong></p><p>${escapeHtml(params.summary)}</p><p>If you did not initiate this action, review your MediSphere account security settings immediately.</p>`,
   };
 }
+
+/**
+ * Builds an organization staff invitation email.
+ * The plaintext invitation token is carried ONLY in the outgoing message body
+ * and isolated `testMeta` (for in-memory local test mailbox assertions).
+ * Plaintext tokens are NEVER persisted in PostgreSQL, NEVER returned via APIs,
+ * and NEVER written to application logs.
+ */
+export function buildOrganizationInvitationEmail(params: {
+  readonly to: string;
+  readonly organizationName: string;
+  readonly role: string;
+  readonly branchName?: string | null;
+  readonly inviteUrl: string;
+  readonly token: string;
+  readonly expiresAtIso: string;
+}): EmailMessage {
+  const safeOrg = escapeHtml(params.organizationName);
+  const safeRole = escapeHtml(params.role);
+  const safeUrl = escapeHtml(params.inviteUrl);
+  const branchText = params.branchName
+    ? ` (Branch: ${params.branchName})`
+    : "";
+  const branchHtml = params.branchName
+    ? ` (Branch: <strong>${escapeHtml(params.branchName)}</strong>)`
+    : "";
+
+  return {
+    kind: "ORGANIZATION_INVITATION",
+    to: params.to,
+    subject: `MediSphere Organization Invitation — ${params.organizationName}`,
+    text: `You have been invited to join ${params.organizationName} on MediSphere with the role ${params.role}${branchText}.\n\nOpen this single-use invitation link with your verified MediSphere account (${params.to}):\n${params.inviteUrl}\n\nThis invitation expires on ${params.expiresAtIso} and can only be accepted by the invited verified email address.`,
+    html: `<p>You have been invited to join <strong>${safeOrg}</strong> on MediSphere with the role <strong>${safeRole}</strong>${branchHtml}.</p><p>Open this single-use link while signed in with your verified email address:</p><p><a href="${safeUrl}">Review &amp; Accept Invitation</a></p><p>This invitation expires on ${escapeHtml(params.expiresAtIso)}.</p>`,
+    testMeta: {
+      inviteUrl: params.inviteUrl,
+      token: params.token,
+      organizationName: params.organizationName,
+      role: params.role,
+    },
+  };
+}

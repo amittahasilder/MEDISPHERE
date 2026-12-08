@@ -32,16 +32,16 @@ src/
 | Authentication | `src/modules/auth` | Self-hosted sessions, MFA, OTP verification | Boundary contract |
 | Users | `src/modules/users` | Global human identity, `bn-BD`/`en-BD` preferences | Boundary contract |
 | Patients | `src/modules/patients` | Patient profiles, emergency contacts, family groups | Boundary contract |
-| Doctors | `src/modules/doctors` | Doctor profiles, specialties, BMDC credential verification | Boundary contract |
-| Organizations | `src/modules/organizations` | Multi-tenant clinics, hospitals, branches, seats | Boundary contract |
-| Subscriptions | `src/modules/subscriptions` | 3-category catalog, lifecycle, coupons, quotas, safety-floor entitlements | Domain model + unit tests |
+| Doctors | `src/modules/doctors` | Doctor profiles, specialties, BMDC credential verification (`verification_events`) | Verification workflow implemented |
+| Organizations | `src/modules/organizations` | Multi-tenant clinics, hospitals, branches, seats, invitations, onboarding, workspace switch | Multi-tenant RBAC + RLS implemented |
+| Subscriptions | `src/modules/subscriptions` | 3-category catalog, lifecycle, coupons, quotas, safety-floor entitlements | Domain model + STEP 06 hooks |
 | Billing | `src/modules/billing` | Separated accounting streams, double-entry ledger, payment adapter interface | Domain model + contracts |
 | Appointments | `src/modules/appointments` | `Asia/Dhaka` scheduling, booking, cancellation policies | Boundary contract |
-| Clinical Records | `src/modules/clinical-records` | Consent-gated records, lawful patient self-access/export | Boundary contract |
+| Clinical Records | `src/modules/clinical-records` | Consent-gated records, lawful patient self-access/export | Denied by ReBAC foundation |
 | Consultations | `src/modules/consultations` | In-person / telehealth encounters | Gated off (`LIVE_MEDICAL_SERVICES_ENABLED=false`) |
 | AI Services | `src/modules/ai` | Future AI workflows & safety evaluations | Gated off (`CLINICAL_AI_ENABLED=false`) |
 | Notifications | `src/modules/notifications` | PostgreSQL transactional outbox (email, Bangladesh SMS) | Boundary contract |
-| Administration | `src/modules/admin` | BMDC verification review, commercial ops, audit inspection | Boundary contract |
+| Administration | `src/modules/admin` | Platform multi-role assignments, compliance queues, immutable audit inspection | RBAC + MFA audit implemented |
 | Healthcare Integrations | `src/modules/integrations` | Future HL7 FHIR, diagnostic labs, pharmacies, DGHS/SHR | Boundary contract |
 
 ---

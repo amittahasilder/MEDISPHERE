@@ -1,0 +1,231 @@
+// =============================================================================
+// MediSphere Modular Prisma 7 Schema — Multi-Tenant Organizations, Branches,
+// Memberships, Invitations, Settings & Verification Events
+// (14_organizations_memberships.prisma — STEP 05)
+// =============================================================================
+// Security & Isolation Architecture:
+// - Every `Organization` is anchored 1:1 to `tenant_workspaces(id)`.
+// - All organization-scoped child tables store `tenant_id` (matching
+//   `organizations.tenant_workspace_id`) and enforce ENABLE + FORCE ROW LEVEL SECURITY.
+// - Reserved future roles (`LAB_TECHNICIAN`, `PHARMACIST`, `INVENTORY_MANAGER`,
+//   `HR_MANAGER`) carry ZERO operational permissions until their modules ship.
+// - Organization roles NEVER independently grant medical diagnosis, prescribing,
+//   treatment, or private patient clinical record access.
+
+enum OrganizationType {
+  HOSPITAL
+  CLINIC
+  DIAGNOSTIC_CENTER
+  MEDICAL_PRACTICE
+  HEALTHCARE_ORGANIZATION
+  CORPORATE_HEALTH
+  /// Reserved for future verified partner onboarding
+  PHARMACY
+}
+
+enum OrganizationLifecycleStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  SUSPENDED
+  REJECTED
+  ARCHIVED
+}
+
+enum OrganizationRoleCode {
+  ORG_OWNER
+  ORG_ADMIN
+  CLINIC_MANAGER
+  DOCTOR_MEMBER
+  NURSE_STAFF
+  RECEPTIONIST
+  BILLING_STAFF
+  /// Reserved future inactive roles — zero operational permissions in STEP 05
+  LAB_TECHNICIAN
+  PHARMACIST
+  INVENTORY_MANAGER
+  HR_MANAGER
+}
+
+enum OrganizationMembershipStatus {
+  ACTIVE
+  SUSPENDED
+  REMOVED
+}
+
+enum OrganizationInvitationStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  REVOKED
+  EXPIRED
+}
+
+model Organization {
+  id                 String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantWorkspaceId  String                      @unique @map("tenant_workspace_id") @db.Uuid
+  slug               String                      @unique @db.VarChar(120)
+  name               String                      @db.VarChar(200)
+  legalBusinessName  String?                     @map("legal_business_name") @db.VarChar(240)
+  type               OrganizationType
+  status             OrganizationLifecycleStatus @default(PENDING_VERIFICATION)
+  registrationNumber String?                     @map("registration_number") @db.VarChar(100)
+  licensingAuthority String?                     @map("licensing_authority") @db.VarChar(120)
+  contactEmail       String?                     @map("contact_email") @db.VarChar(320)
+  contactPhone       String?                     @map("contact_phone") @db.VarChar(32)
+  address            String?                     @db.VarChar(320)
+  approvedByUserId   String?                     @map("approved_by_user_id") @db.Uuid
+  approvedAt         DateTime?                   @map("approved_at") @db.Timestamptz(6)
+  suspendedAt        DateTime?                   @map("suspended_at") @db.Timestamptz(6)
+  suspendedReason    String?                     @map("suspended_reason") @db.VarChar(500)
+  archivedAt         DateTime?                   @map("archived_at") @db.Timestamptz(6)
+  createdAt          DateTime                    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime                    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenantWorkspace    TenantWorkspace                 @relation(fields: [tenantWorkspaceId], references: [id], onDelete: Restrict)
+  onboardingRequest  OrganizationOnboardingRequest?
+  branches           OrganizationBranch[]
+  members            OrganizationMember[]
+  invitations        OrganizationInvitation[]
+  settings           OrganizationSetting[]
+  verificationEvents OrganizationVerificationEvent[]
+
+  @@index([status], map: "organizations_status_idx")
+  @@index([type], map: "organizations_type_idx")
+  @@map("organizations")
+}
+
+model OrganizationBranch {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  code           String   @db.VarChar(64)
+  name           String   @db.VarChar(200)
+  address        String?  @db.VarChar(320)
+  phone          String?  @db.VarChar(32)
+  isPrimary      Boolean  @default(false) @map("is_primary")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization             @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  members      OrganizationMember[]
+  invitations  OrganizationInvitation[]
+
+  @@unique([organizationId, code], map: "organization_branches_org_code_unique")
+  @@index([tenantId], map: "organization_branches_tenant_idx")
+  @@index([organizationId, isActive], map: "organization_branches_org_active_idx")
+  @@map("organization_branches")
+}
+
+model OrganizationMember {
+  id               String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId   String                       @map("organization_id") @db.Uuid
+  tenantId         String                       @map("tenant_id") @db.Uuid
+  userId           String                       @map("user_id") @db.Uuid
+  role             OrganizationRoleCode
+  status           OrganizationMembershipStatus @default(ACTIVE)
+  assignedBranchId String?                      @map("assigned_branch_id") @db.Uuid
+  invitedByUserId  String?                      @map("invited_by_user_id") @db.Uuid
+  joinedAt         DateTime                     @default(now()) @map("joined_at") @db.Timestamptz(6)
+  suspendedAt      DateTime?                    @map("suspended_at") @db.Timestamptz(6)
+  removedAt        DateTime?                    @map("removed_at") @db.Timestamptz(6)
+  createdAt        DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime                     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization   Organization             @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  user           User                     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  assignedBranch OrganizationBranch?      @relation(fields: [assignedBranchId], references: [id], onDelete: SetNull)
+  memberRoles    OrganizationMemberRole[]
+
+  @@unique([organizationId, userId], map: "organization_members_org_user_unique")
+  @@index([tenantId, status], map: "organization_members_tenant_status_idx")
+  @@index([userId, status], map: "organization_members_user_status_idx")
+  @@index([assignedBranchId], map: "organization_members_branch_idx")
+  @@map("organization_members")
+}
+
+model OrganizationMemberRole {
+  id                   String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationMemberId String               @map("organization_member_id") @db.Uuid
+  tenantId             String               @map("tenant_id") @db.Uuid
+  role                 OrganizationRoleCode
+  assignedByUserId     String?              @map("assigned_by_user_id") @db.Uuid
+  createdAt            DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  member OrganizationMember @relation(fields: [organizationMemberId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationMemberId, role], map: "organization_member_roles_member_role_unique")
+  @@index([tenantId], map: "organization_member_roles_tenant_idx")
+  @@map("organization_member_roles")
+}
+
+model OrganizationInvitation {
+  id               String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId   String                       @map("organization_id") @db.Uuid
+  tenantId         String                       @map("tenant_id") @db.Uuid
+  email            String                       @db.VarChar(320)
+  role             OrganizationRoleCode
+  assignedBranchId String?                      @map("assigned_branch_id") @db.Uuid
+  tokenHash        String                       @unique @map("token_hash") @db.VarChar(128)
+  status           OrganizationInvitationStatus @default(PENDING)
+  invitedByUserId  String                       @map("invited_by_user_id") @db.Uuid
+  acceptedByUserId String?                      @map("accepted_by_user_id") @db.Uuid
+  expiresAt        DateTime                     @map("expires_at") @db.Timestamptz(6)
+  acceptedAt       DateTime?                    @map("accepted_at") @db.Timestamptz(6)
+  rejectedAt       DateTime?                    @map("rejected_at") @db.Timestamptz(6)
+  revokedAt        DateTime?                    @map("revoked_at") @db.Timestamptz(6)
+  createdAt        DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime                     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  assignedBranch OrganizationBranch? @relation(fields: [assignedBranchId], references: [id], onDelete: SetNull)
+  invitedBy      User                @relation("OrgInvitationSender", fields: [invitedByUserId], references: [id], onDelete: Restrict)
+  acceptedBy     User?               @relation("OrgInvitationAcceptor", fields: [acceptedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, status], map: "organization_invitations_tenant_status_idx")
+  @@index([organizationId, email], map: "organization_invitations_org_email_idx")
+  @@index([expiresAt], map: "organization_invitations_expires_idx")
+  @@map("organization_invitations")
+}
+
+model OrganizationSetting {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId  String   @map("organization_id") @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  settingKey      String   @map("setting_key") @db.VarChar(120)
+  settingValue    Json     @map("setting_value")
+  updatedByUserId String   @map("updated_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, settingKey], map: "organization_settings_org_key_unique")
+  @@index([tenantId], map: "organization_settings_tenant_idx")
+  @@map("organization_settings")
+}
+
+/// Append-only organization onboarding & lifecycle verification history.
+/// Protected by PostgreSQL statement-level immutability trigger.
+model OrganizationVerificationEvent {
+  id                  String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  onboardingRequestId String?  @map("onboarding_request_id") @db.Uuid
+  organizationId      String?  @map("organization_id") @db.Uuid
+  tenantId            String?  @map("tenant_id") @db.Uuid
+  action              String   @db.VarChar(80)
+  previousStatus      String?  @map("previous_status") @db.VarChar(40)
+  newStatus           String   @map("new_status") @db.VarChar(40)
+  reviewerUserId      String   @map("reviewer_user_id") @db.Uuid
+  notes               String?  @db.VarChar(1000)
+  reason              String?  @db.VarChar(500)
+  requestId           String   @map("request_id") @db.VarChar(128)
+  occurredAt          DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  onboardingRequest OrganizationOnboardingRequest? @relation(fields: [onboardingRequestId], references: [id], onDelete: Restrict)
+  organization      Organization?                  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  reviewer          User                           @relation(fields: [reviewerUserId], references: [id], onDelete: Restrict)
+
+  @@index([onboardingRequestId, occurredAt], map: "org_verification_events_req_occurred_idx")
+  @@index([organizationId, occurredAt], map: "org_verification_events_org_occurred_idx")
+  @@map("organization_verification_events")
+}

@@ -2,7 +2,7 @@
 
 MediSphere is a production-oriented, Bangladesh-first, AI-powered healthcare SaaS business platform built as a modular monolith with Next.js 16 App Router, strict TypeScript, PostgreSQL 19, and Prisma 7.
 
-> **Current Stage:** STEP 04 Complete — Enterprise Authentication & Identity System (`better-auth@1.7.30`), TOTP MFA, Persistent Rate Limiting, Immutable Audit Trail, Bilingual EN/BN Auth UI & 53 Passing Security Tests (No live clinical workflows, no live payments, no production patient data).
+> **Current Stage:** STEP 05 Complete — Enterprise RBAC, ReBAC & Multi-Tenant Organization System: Centralized Permission Matrix, PostgreSQL 19 `FORCE ROW LEVEL SECURITY` (`0` `BYPASSRLS`), Multi-Role Platform & Organization Workspaces, Cryptographic Staff Invitations, Workspace Switching, BMDC Doctor Verification Foundation, 9 Bilingual Management Pages & 63 Passing Security Tests (No live clinical workflows, no live payments, no production patient data).
 
 ---
 
@@ -81,8 +81,10 @@ All safety kill switches remain fail-closed (`CLINICAL_AI_ENABLED=false`, `LIVE_
 - `/` — Minimal MediSphere engineering foundation status page displaying live PostgreSQL readiness, safety kill switches, 3-category subscription foundation, and 14 domain boundaries.
 - `/api/health` — Live liveness & readiness endpoint probing PostgreSQL via `SELECT 1` with bounded timeout and zero secret exposure.
 - `/login`, `/register`, `/register/patient`, `/register/doctor`, `/register/organization`, `/verify-email`, `/forgot-password`, `/reset-password` — Bilingual (EN/BN) authentication pages.
-- `/account`, `/account/security`, `/account/sessions` — Server-protected account profile, TOTP MFA/security management, and active session management pages.
-- `/api/auth/*`, `/api/account/*`, `/api/admin/security-check`, `/api/clinical/privilege-check` — Hardened authentication, account, and deny-by-default authorization endpoints.
+- `/account`, `/account/security`, `/account/sessions`, `/account/workspaces` — Server-protected account profile, TOTP MFA/security, active session management, and multi-tenant workspace switching pages.
+- `/organization/onboarding`, `/organization/settings`, `/organization/branches`, `/organization/members`, `/organization/invitations` — Multi-tenant healthcare organization onboarding, settings, branch isolation, staff roles, ownership transfer, and SHA-256 invitation management pages.
+- `/admin/organizations`, `/admin/doctors`, `/admin/security` — MFA-protected compliance queues (organization onboarding, BMDC doctor verification) and platform role / security audit views.
+- `/api/auth/*`, `/api/account/*`, `/api/organization/*`, `/api/doctor/application`, `/api/admin/*`, `/api/clinical/privilege-check` — Hardened authentication, multi-tenant organization, compliance review, and deny-by-default authorization endpoints.
 
 ---
 
@@ -90,7 +92,13 @@ All safety kill switches remain fail-closed (`CLINICAL_AI_ENABLED=false`, `LIVE_
 
 - [Architecture Specification](docs/ARCHITECTURE.md)
 - [Authentication & Identity Architecture](docs/AUTHENTICATION_ARCHITECTURE.md)
+- [Authorization Architecture (RBAC + ReBAC)](docs/AUTHORIZATION_ARCHITECTURE.md)
+- [Multi-Tenancy & PostgreSQL RLS](docs/MULTI_TENANCY.md)
+- [Role & Permission Matrix](docs/ROLE_PERMISSION_MATRIX.md)
+- [Organization Onboarding Workflow](docs/ORGANIZATION_ONBOARDING.md)
+- [Doctor Verification Workflow](docs/DOCTOR_VERIFICATION.md)
 - [Database Architecture & Subscription Schema Design](docs/DATABASE_ARCHITECTURE.md)
+- [Database Design Specification](docs/DATABASE_DESIGN.md)
 - [Security & Safety Model](docs/SECURITY_MODEL.md)
 - [Implementation Roadmap](docs/IMPLEMENTATION_ROADMAP.md)
 - [Development Progress Log](docs/DEVELOPMENT_PROGRESS.md)

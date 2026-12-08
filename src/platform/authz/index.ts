@@ -6,6 +6,10 @@ import type {
   UserId,
 } from "@/types/common";
 
+export * from "./permissions";
+export * from "./rebac";
+export * from "./entitlement-hooks";
+
 /**
  * RBAC + ReBAC authorization contracts.
  *

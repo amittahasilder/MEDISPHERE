@@ -68,3 +68,9 @@ Use clear Conventional Commit messages:
 - `test(database): verify tenant isolation`
 
 For high-risk schema, auth, billing, or clinical changes, use feature branches and reviewed pull requests when appropriate.
+
+### Active STEP 05 RBAC, ReBAC & Multi-Tenant Invariants
+
+- Enforce permissions strictly through `src/platform/authz/` (`PLATFORM_ROLE_PERMISSIONS`, `ORGANIZATION_ROLE_PERMISSIONS`, `requirePlatformPermission`, `requireOrganizationPermission`, `withVerifiedOrganizationTransaction`) — never trust client headers, bodies, or cookies as authorization claims.
+- Keep `Session.activeOrganizationId` as a workspace selection revalidated against live PostgreSQL membership & organization status on every request.
+- Preserve PostgreSQL `ENABLE` + `FORCE ROW LEVEL SECURITY` (`NOBYPASSRLS` runtime roles), append-only audit/verification triggers, and complete separation between commercial subscription plans and verification/clinical privileges.

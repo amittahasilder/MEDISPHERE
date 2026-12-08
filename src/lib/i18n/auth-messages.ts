@@ -18,6 +18,7 @@ export interface AuthDictionary {
   readonly navLogin: string;
   readonly navRegister: string;
   readonly navAccount: string;
+  readonly navWorkspaces: string;
   readonly navSecurity: string;
   readonly navSessions: string;
   readonly signOut: string;
@@ -86,6 +87,7 @@ const EN_DICTIONARY: AuthDictionary = {
   navLogin: "Sign In",
   navRegister: "Register",
   navAccount: "Account",
+  navWorkspaces: "Workspaces",
   navSecurity: "Security",
   navSessions: "Sessions",
   signOut: "Sign Out",
@@ -168,6 +170,7 @@ const BN_DICTIONARY: AuthDictionary = {
   navLogin: "সাইন ইন",
   navRegister: "নিবন্ধন",
   navAccount: "অ্যাকাউন্ট",
+  navWorkspaces: "ওয়ার্কস্পেস",
   navSecurity: "নিরাপত্তা",
   navSessions: "সেশন",
   signOut: "সাইন আউট",

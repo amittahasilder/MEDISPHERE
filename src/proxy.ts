@@ -27,7 +27,14 @@ export function proxy(request: NextRequest): NextResponse {
 
   const pathname = request.nextUrl.pathname;
 
-  if (pathname === "/account" || pathname.startsWith("/account/")) {
+  if (
+    pathname === "/account" ||
+    pathname.startsWith("/account/") ||
+    pathname === "/organization" ||
+    pathname.startsWith("/organization/") ||
+    pathname === "/admin" ||
+    pathname.startsWith("/admin/")
+  ) {
     const sessionCookie = getSessionCookie(request);
     if (!sessionCookie) {
       const loginUrl = new URL("/login", request.url);
@@ -57,7 +64,11 @@ export function proxy(request: NextRequest): NextResponse {
   if (
     pathname.startsWith("/api/") ||
     pathname === "/account" ||
-    pathname.startsWith("/account/")
+    pathname.startsWith("/account/") ||
+    pathname === "/organization" ||
+    pathname.startsWith("/organization/") ||
+    pathname === "/admin" ||
+    pathname.startsWith("/admin/")
   ) {
     response.headers.set("Cache-Control", "no-store, max-age=0");
   }

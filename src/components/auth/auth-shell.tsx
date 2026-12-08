@@ -69,6 +69,12 @@ export function AuthShell({
                   {dict.navAccount}
                 </Link>
                 <Link
+                  href="/account/workspaces"
+                  className="rounded px-2 py-1 text-slate-700 hover:bg-slate-100 hover:text-slate-900"
+                >
+                  {dict.navWorkspaces}
+                </Link>
+                <Link
                   href="/account/security"
                   className="rounded px-2 py-1 text-slate-700 hover:bg-slate-100 hover:text-slate-900"
                 >

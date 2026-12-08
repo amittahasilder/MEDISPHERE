@@ -1,12 +1,7 @@
 // =============================================================================
-// MediSphere Modular Prisma 7 Schema — User Profiles & Onboarding Applications
-// (11_users_profiles.prisma — STEP 04)
+// MediSphere Modular Prisma 7 Schema — User Profiles, Doctor Credentials &
+// Organization Onboarding Applications (11_users_profiles.prisma — STEP 04 + 05)
 // =============================================================================
-// Supports MediSphere's single global human identity holding multiple capabilities:
-// - Basic patient profile (Kids/Adult/Senior Zones are patient experiences, not
-//   separate auth systems; guardian-managed child identities arrive in STEP 06).
-// - Unverified doctor application (NEVER verified or clinically privileged by signup).
-// - Organization onboarding request (pending verification; full org RBAC in STEP 05).
 
 enum SupportedLocale {
   EN_BD
@@ -23,12 +18,14 @@ enum DoctorVerificationStatus {
   UNVERIFIED
   PENDING_REVIEW
   VERIFIED
+  REJECTED
   SUSPENDED
   REVOKED
 }
 
 enum OrganizationOnboardingStatus {
   PENDING_VERIFICATION
+  INFO_REQUESTED
   APPROVED
   REJECTED
 }
@@ -38,6 +35,9 @@ enum RequestedOrganizationType {
   HOSPITAL
   DIAGNOSTIC_CENTER
   CORPORATE_HEALTH
+  MEDICAL_PRACTICE
+  HEALTHCARE_ORGANIZATION
+  PHARMACY
 }
 
 model UserProfile {
@@ -55,37 +55,89 @@ model UserProfile {
   @@map("user_profiles")
 }
 
-/// Unverified healthcare professional application created on doctor signup.
-/// Clinical privileges remain strictly disabled until formal BMDC verification
-/// and MFA enforcement in compliance admin workflows.
+/// Professional credential verification application (BMDC workflow for Bangladesh).
+/// Clinical privileges remain strictly disabled until compliance verification,
+/// MFA enforcement, and future clinical governance release gates pass.
+/// Subscriptions NEVER modify doctor verification status.
 model DoctorApplication {
   id                     String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   userId                 String                   @unique @map("user_id") @db.Uuid
   bmdcRegistrationNumber String?                  @map("bmdc_registration_number") @db.VarChar(64)
+  registrationAuthority  String                   @default("BMDC") @map("registration_authority") @db.VarChar(80)
   specialty              String?                  @db.VarChar(120)
+  qualifications         Json?
+  credentialMetadata     Json?                    @map("credential_metadata")
+  practiceAddress        String?                  @map("practice_address") @db.VarChar(320)
+  additionalInfoNotes    String?                  @map("additional_info_notes") @db.VarChar(1000)
+  reviewerNotes          String?                  @map("reviewer_notes") @db.VarChar(1000)
+  rejectionReason        String?                  @map("rejection_reason") @db.VarChar(500)
   verificationStatus     DoctorVerificationStatus @default(UNVERIFIED) @map("verification_status")
+  reviewedByUserId       String?                  @map("reviewed_by_user_id") @db.Uuid
   reviewedAt             DateTime?                @map("reviewed_at") @db.Timestamptz(6)
+  verifiedAt             DateTime?                @map("verified_at") @db.Timestamptz(6)
+  suspendedAt            DateTime?                @map("suspended_at") @db.Timestamptz(6)
+  revokedAt              DateTime?                @map("revoked_at") @db.Timestamptz(6)
   createdAt              DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt              DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user               User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  verificationEvents DoctorVerificationEvent[]
 
   @@index([verificationStatus], map: "doctor_applications_status_idx")
+  @@index([bmdcRegistrationNumber], map: "doctor_applications_bmdc_idx")
   @@map("doctor_applications")
 }
 
-/// Restricted onboarding request created when a user registers an organization.
-/// Full multi-tenant organization workspace provisioning & RBAC arrive in STEP 05.
-model OrganizationOnboardingRequest {
-  id               String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  applicantUserId  String                       @map("applicant_user_id") @db.Uuid
-  organizationName String                       @map("organization_name") @db.VarChar(200)
-  organizationType RequestedOrganizationType    @map("organization_type")
-  status           OrganizationOnboardingStatus @default(PENDING_VERIFICATION)
-  createdAt        DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime                     @updatedAt @map("updated_at") @db.Timestamptz(6)
+/// Append-only verification review history for doctor credential lifecycle.
+/// Protected by PostgreSQL statement-level immutability trigger.
+model DoctorVerificationEvent {
+  id                  String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  doctorApplicationId String                    @map("doctor_application_id") @db.Uuid
+  action              String                    @db.VarChar(80)
+  previousStatus      DoctorVerificationStatus? @map("previous_status")
+  newStatus           DoctorVerificationStatus  @map("new_status")
+  reviewerUserId      String                    @map("reviewer_user_id") @db.Uuid
+  evidenceSummary     String?                   @map("evidence_summary") @db.VarChar(500)
+  reason              String?                   @db.VarChar(500)
+  requestId           String                    @map("request_id") @db.VarChar(128)
+  occurredAt          DateTime                  @default(now()) @map("occurred_at") @db.Timestamptz(6)
 
-  applicant User @relation(fields: [applicantUserId], references: [id], onDelete: Cascade)
+  application DoctorApplication @relation(fields: [doctorApplicationId], references: [id], onDelete: Restrict)
+  reviewer    User              @relation(fields: [reviewerUserId], references: [id], onDelete: Restrict)
+
+  @@index([doctorApplicationId, occurredAt], map: "doctor_verification_events_app_occurred_idx")
+  @@index([reviewerUserId, occurredAt], map: "doctor_verification_events_reviewer_idx")
+  @@map("doctor_verification_events")
+}
+
+/// Organization onboarding application reviewed by MFA-verified compliance admins.
+/// Never auto-approved; atomic approval links 1:1 to `approved_organization_id`.
+model OrganizationOnboardingRequest {
+  id                     String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  applicantUserId        String                       @map("applicant_user_id") @db.Uuid
+  organizationName       String                       @map("organization_name") @db.VarChar(200)
+  legalBusinessName      String?                      @map("legal_business_name") @db.VarChar(240)
+  organizationType       RequestedOrganizationType    @map("organization_type")
+  registrationNumber     String?                      @map("registration_number") @db.VarChar(100)
+  licensingAuthority     String?                      @map("licensing_authority") @db.VarChar(120)
+  businessAddress        String?                      @map("business_address") @db.VarChar(320)
+  contactEmail           String?                      @map("contact_email") @db.VarChar(320)
+  contactPhone           String?                      @map("contact_phone") @db.VarChar(32)
+  representativeName     String?                      @map("representative_name") @db.VarChar(160)
+  representativeTitle    String?                      @map("representative_title") @db.VarChar(120)
+  additionalInfoNotes    String?                      @map("additional_info_notes") @db.VarChar(1000)
+  reviewerNotes          String?                      @map("reviewer_notes") @db.VarChar(1000)
+  rejectionReason        String?                      @map("rejection_reason") @db.VarChar(500)
+  status                 OrganizationOnboardingStatus @default(PENDING_VERIFICATION)
+  reviewedByUserId       String?                      @map("reviewed_by_user_id") @db.Uuid
+  reviewedAt             DateTime?                    @map("reviewed_at") @db.Timestamptz(6)
+  approvedOrganizationId String?                      @unique @map("approved_organization_id") @db.Uuid
+  createdAt              DateTime                     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime                     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  applicant            User                            @relation(fields: [applicantUserId], references: [id], onDelete: Cascade)
+  approvedOrganization Organization?                   @relation(fields: [approvedOrganizationId], references: [id], onDelete: Restrict)
+  verificationEvents   OrganizationVerificationEvent[]
 
   @@index([applicantUserId], map: "org_onboarding_applicant_idx")
   @@index([status], map: "org_onboarding_status_idx")

@@ -28,10 +28,12 @@ const ROOT_DIR = path.resolve(
 );
 
 const ALLOWED_ROLES = new Set([
+  "SUPER_ADMIN",
   "PLATFORM_ADMIN",
   "COMPLIANCE_ADMIN",
   "FINANCE_ADMIN",
   "SUPPORT_AGENT",
+  "CONTENT_MODERATOR",
 ]);
 
 function promptLine(question) {
@@ -88,7 +90,7 @@ async function main() {
   const email = (await promptLine("Existing verified user email")).toLowerCase();
   const role = (
     await promptLine(
-      "Platform role (PLATFORM_ADMIN | COMPLIANCE_ADMIN | FINANCE_ADMIN | SUPPORT_AGENT)",
+      "Platform role (SUPER_ADMIN | COMPLIANCE_ADMIN | FINANCE_ADMIN | SUPPORT_AGENT | CONTENT_MODERATOR)",
     )
   ).toUpperCase();
 
@@ -145,6 +147,14 @@ async function main() {
        SET platform_role = $1::"PlatformAdminRole", mfa_enforced = true, updated_at = NOW()
        WHERE id = $2::uuid`,
       [role, target.id],
+    );
+
+    await client.query(
+      `INSERT INTO public.platform_role_assignments (user_id, role, granted_by_user_id, reason, revoked_at)
+       VALUES ($1::uuid, $2::"PlatformAdminRole", NULL, 'Local operator CLI bootstrap', NULL)
+       ON CONFLICT (user_id, role)
+       DO UPDATE SET revoked_at = NULL, reason = 'Local operator CLI bootstrap'`,
+      [target.id, role],
     );
 
     await client.query(
