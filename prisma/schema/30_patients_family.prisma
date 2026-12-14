@@ -1,0 +1,423 @@
+// ============================================================================
+// MediSphere — STEP 07A: Patient Subject Identity, Family, Guardian & Consent
+// ============================================================================
+// Security & Domain Invariants:
+// 1. Patient subject identity (`patients.id`) is independent of authentication
+//    credentials (`users.id` is nullable so guardian-managed minors/dependents
+//    never hold independent login credentials).
+// 2. Kids (<18), Adult (18-59), and Senior (>=60) age zones are patient
+//    experiences, never separate authentication systems.
+// 3. Family membership (`family_members`) NEVER automatically grants medical
+//    or clinical access to another family member's records.
+// 4. Guardian authority requires explicit `VERIFIED`, non-revoked, non-expired
+//    status on a managed minor (`GUARDIAN_MANAGED_MINOR`).
+// 5. Caregiver and external access requires explicit `ACTIVE`, non-revoked,
+//    non-expired `patient_consent_grants`.
+// 6. Platform administrators (`PLATFORM_ADMIN`) do NOT receive automatic RLS
+//    access to private patient medical/baseline records.
+// 7. Commercial subscription plans NEVER grant clinical or cross-patient access.
+// ============================================================================
+
+enum PatientSubjectType {
+  SELF_MANAGED_ADULT
+  GUARDIAN_MANAGED_MINOR
+  DEPENDENT_SENIOR
+}
+
+enum PatientAgeZone {
+  KIDS
+  ADULT
+  SENIOR
+}
+
+enum PatientProfileStatus {
+  ACTIVE
+  SUSPENDED
+  DECEASED
+  ARCHIVED
+}
+
+enum BiologicalSex {
+  FEMALE
+  MALE
+  INTERSEX
+  PREFER_NOT_TO_SAY
+}
+
+enum BloodGroup {
+  A_POS
+  A_NEG
+  B_POS
+  B_NEG
+  AB_POS
+  AB_NEG
+  O_POS
+  O_NEG
+  UNKNOWN
+}
+
+enum FamilyGroupStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum FamilyMemberRole {
+  FAMILY_OWNER
+  FAMILY_ADMIN
+  ADULT_MEMBER
+  MINOR_MEMBER
+  SENIOR_MEMBER
+}
+
+enum FamilyMemberStatus {
+  ACTIVE
+  INVITED
+  REMOVED
+}
+
+enum FamilyInvitationStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  EXPIRED
+}
+
+enum GuardianRelationshipType {
+  MOTHER
+  FATHER
+  LEGAL_GUARDIAN
+  COURT_APPOINTED
+}
+
+enum GuardianVerificationStatus {
+  PENDING_REVIEW
+  ADDITIONAL_INFO_REQUIRED
+  VERIFIED
+  REJECTED
+  SUSPENDED
+  REVOKED
+  EXPIRED
+}
+
+enum AdulthoodTransitionStatus {
+  NOT_APPLICABLE
+  ELIGIBLE_PENDING_REVIEW
+  LINKING_REQUESTED
+  TRANSITIONED
+}
+
+enum GuardianAuthorityScope {
+  FULL_PARENTAL
+  EMERGENCY_AND_CARE
+  VIEW_ONLY
+}
+
+enum CaregiverRelationshipStatus {
+  PENDING_CONSENT
+  ACTIVE
+  REVOKED
+  EXPIRED
+}
+
+enum CaregiverScope {
+  APPOINTMENTS_ONLY
+  EMERGENCY_CONTACT
+  CARE_COORDINATION
+  FULL_DELEGATED_VIEW
+}
+
+enum ConsentGranteeType {
+  USER
+  DOCTOR_USER
+  ORGANIZATION
+  CAREGIVER_USER
+}
+
+enum ConsentPurpose {
+  PROFILE_VIEW
+  EMERGENCY_PROFILE_VIEW
+  CARE_COORDINATION
+  CLINICAL_CONSULTATION
+  FAMILY_WELLNESS_SUMMARY
+}
+
+enum ConsentGrantStatus {
+  ACTIVE
+  REVOKED
+  EXPIRED
+}
+
+/// Canonical patient subject identity — independent of login credentials.
+/// Minors (`GUARDIAN_MANAGED_MINOR`) must have `userId = NULL` (DB CHECK).
+model PatientProfile {
+  id              String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId          String?              @unique @map("user_id") @db.Uuid
+  subjectType     PatientSubjectType   @map("subject_type")
+  ageZone         PatientAgeZone       @map("age_zone")
+  status          PatientProfileStatus @default(ACTIVE)
+  fullName        String               @map("full_name") @db.VarChar(160)
+  displayName     String?              @map("display_name") @db.VarChar(120)
+  dateOfBirth     DateTime             @map("date_of_birth") @db.Date
+  biologicalSex   BiologicalSex        @default(PREFER_NOT_TO_SAY) @map("biological_sex")
+  bloodGroup      BloodGroup           @default(UNKNOWN) @map("blood_group")
+  preferredLocale String               @default("EN_BD") @map("preferred_locale") @db.VarChar(16)
+  phone           String?              @db.VarChar(32)
+  addressLine     String?              @map("address_line") @db.VarChar(320)
+  district        String?              @db.VarChar(100)
+  division                  String?                   @db.VarChar(100)
+  adulthoodTransitionStatus AdulthoodTransitionStatus @default(NOT_APPLICABLE) @map("adulthood_transition_status")
+  createdByUserId           String                    @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user              User?                     @relation("UserPatientProfile", fields: [userId], references: [id], onDelete: Restrict)
+  createdByUser     User                      @relation("UserCreatedPatientProfiles", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  emergencyContacts PatientEmergencyContact[]
+  baselineProfile   PatientBaselineProfile?
+  familyMemberships FamilyMember[]
+  guardians         GuardianRelationship[]    @relation("MinorPatientGuardians")
+  caregivers        CaregiverRelationship[]
+  consentGrants     PatientConsentGrant[]
+  accessAuditEvents PatientAccessAuditEvent[]
+
+  @@index([subjectType, ageZone], map: "patients_subject_age_zone_idx")
+  @@index([status], map: "patients_status_idx")
+  @@index([createdByUserId], map: "patients_created_by_idx")
+  @@map("patients")
+}
+
+/// Emergency contact records owned by a patient subject (safety-floor accessible).
+model PatientEmergencyContact {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  patientId      String   @map("patient_id") @db.Uuid
+  contactName    String   @map("contact_name") @db.VarChar(160)
+  relationship   String   @db.VarChar(80)
+  phone          String   @db.VarChar(32)
+  alternatePhone String?  @map("alternate_phone") @db.VarChar(32)
+  isPrimary      Boolean  @default(false) @map("is_primary")
+  notes          String?  @db.VarChar(300)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  patient PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
+
+  @@index([patientId, isPrimary], map: "patient_emergency_contacts_patient_primary_idx")
+  @@map("patient_emergency_contacts")
+}
+
+/// Non-diagnostic patient-declared baseline safety summary (allergies, chronic
+/// conditions, current medications, emergency notes). Strictly protected under
+/// FORCE RLS; never accessible via family membership, admin role, or subscription.
+model PatientBaselineProfile {
+  id                        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  patientId                 String    @unique @map("patient_id") @db.Uuid
+  allergiesSummary          String?   @map("allergies_summary") @db.VarChar(1000)
+  chronicConditionsSummary  String?   @map("chronic_conditions_summary") @db.VarChar(1000)
+  currentMedicationsSummary String?   @map("current_medications_summary") @db.VarChar(1000)
+  emergencyNotes            String?   @map("emergency_notes") @db.VarChar(1000)
+  lastReviewedAt            DateTime? @map("last_reviewed_at") @db.Timestamptz(6)
+  updatedByUserId           String    @map("updated_by_user_id") @db.Uuid
+  createdAt                 DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                 DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  patient       PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  updatedByUser User           @relation("UserUpdatedPatientBaselines", fields: [updatedByUserId], references: [id], onDelete: Restrict)
+
+  @@map("patient_baseline_profiles")
+}
+
+/// Household/family wellness workspace. Membership NEVER grants automatic
+/// medical record access to other members.
+model FamilyGroup {
+  id          String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name        String            @db.VarChar(140)
+  ownerUserId String            @map("owner_user_id") @db.Uuid
+  status      FamilyGroupStatus @default(ACTIVE)
+  maxMembers  Int               @default(6) @map("max_members")
+  createdAt   DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  ownerUser   User               @relation("UserOwnedFamilyGroups", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  members     FamilyMember[]
+  invitations FamilyInvitation[]
+
+  @@index([ownerUserId, status], map: "family_groups_owner_status_idx")
+  @@map("family_groups")
+}
+
+model FamilyMember {
+  id            String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  familyGroupId String             @map("family_group_id") @db.Uuid
+  userId        String?            @map("user_id") @db.Uuid
+  patientId     String?            @map("patient_id") @db.Uuid
+  role          FamilyMemberRole
+  status        FamilyMemberStatus @default(ACTIVE)
+  joinedAt      DateTime           @default(now()) @map("joined_at") @db.Timestamptz(6)
+  removedAt     DateTime?          @map("removed_at") @db.Timestamptz(6)
+  createdAt     DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  familyGroup FamilyGroup     @relation(fields: [familyGroupId], references: [id], onDelete: Cascade)
+  user        User?           @relation("UserFamilyMemberships", fields: [userId], references: [id], onDelete: Restrict)
+  patient     PatientProfile? @relation(fields: [patientId], references: [id], onDelete: Restrict)
+
+  @@index([familyGroupId, status], map: "family_members_group_status_idx")
+  @@index([userId, status], map: "family_members_user_status_idx")
+  @@index([patientId], map: "family_members_patient_idx")
+  @@map("family_members")
+}
+
+model FamilyInvitation {
+  id               String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  familyGroupId    String                 @map("family_group_id") @db.Uuid
+  invitedEmail     String                 @map("invited_email") @db.VarChar(320)
+  invitedRole      FamilyMemberRole       @map("invited_role")
+  tokenHash        String                 @unique @map("token_hash") @db.VarChar(128)
+  status           FamilyInvitationStatus @default(PENDING)
+  expiresAt        DateTime               @map("expires_at") @db.Timestamptz(6)
+  invitedByUserId  String                 @map("invited_by_user_id") @db.Uuid
+  acceptedByUserId String?                @map("accepted_by_user_id") @db.Uuid
+  createdAt        DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  familyGroup    FamilyGroup @relation(fields: [familyGroupId], references: [id], onDelete: Cascade)
+  invitedByUser  User        @relation("UserSentFamilyInvitations", fields: [invitedByUserId], references: [id], onDelete: Restrict)
+  acceptedByUser User?       @relation("UserAcceptedFamilyInvitations", fields: [acceptedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([familyGroupId, status], map: "family_invitations_group_status_idx")
+  @@index([invitedEmail, status], map: "family_invitations_email_status_idx")
+  @@map("family_invitations")
+}
+
+/// Verified guardian authority over a minor patient subject.
+/// Unverified, revoked, or expired relationships grant ZERO medical/profile access.
+model GuardianRelationship {
+  id                 String                     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  minorPatientId     String                     @map("minor_patient_id") @db.Uuid
+  guardianUserId     String                     @map("guardian_user_id") @db.Uuid
+  relationshipType   GuardianRelationshipType   @map("relationship_type")
+  verificationStatus GuardianVerificationStatus @default(PENDING_REVIEW) @map("verification_status")
+  authorityScope     GuardianAuthorityScope     @default(FULL_PARENTAL) @map("authority_scope")
+  canManageProfile   Boolean                    @default(true) @map("can_manage_profile")
+  canManageConsent   Boolean                    @default(true) @map("can_manage_consent")
+  grantedByUserId          String                     @map("granted_by_user_id") @db.Uuid
+  reviewedByUserId         String?                    @map("reviewed_by_user_id") @db.Uuid
+  verificationEvidenceNote String?                    @map("verification_evidence_note") @db.VarChar(500)
+  reviewNote               String?                    @map("review_note") @db.VarChar(500)
+  isDisputed               Boolean                    @default(false) @map("is_disputed")
+  disputeReason            String?                    @map("dispute_reason") @db.VarChar(500)
+  disputedAt               DateTime?                  @map("disputed_at") @db.Timestamptz(6)
+  verifiedAt               DateTime?                  @map("verified_at") @db.Timestamptz(6)
+  expiresAt                DateTime?                  @map("expires_at") @db.Timestamptz(6)
+  revokedAt                DateTime?                  @map("revoked_at") @db.Timestamptz(6)
+  revocationReason         String?                    @map("revocation_reason") @db.VarChar(500)
+  createdAt                DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime                   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  minorPatient       PatientProfile              @relation("MinorPatientGuardians", fields: [minorPatientId], references: [id], onDelete: Cascade)
+  guardianUser       User                        @relation("UserGuardianRelationships", fields: [guardianUserId], references: [id], onDelete: Restrict)
+  grantedByUser      User                        @relation("UserGrantedGuardianRelationships", fields: [grantedByUserId], references: [id], onDelete: Restrict)
+  reviewedByUser     User?                       @relation("UserReviewedGuardianRelationships", fields: [reviewedByUserId], references: [id], onDelete: Restrict)
+  verificationEvents GuardianVerificationEvent[]
+
+  @@unique([minorPatientId, guardianUserId], map: "guardian_relationships_minor_guardian_unique")
+  @@index([guardianUserId, verificationStatus], map: "guardian_relationships_guardian_status_idx")
+  @@map("guardian_relationships")
+}
+
+/// Append-only history of guardian verification, dispute & revocation decisions.
+/// Protected by PostgreSQL immutability trigger (`ERRCODE 42501`).
+model GuardianVerificationEvent {
+  id                     String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  guardianRelationshipId String                      @map("guardian_relationship_id") @db.Uuid
+  actorUserId            String                      @map("actor_user_id") @db.Uuid
+  eventType              String                      @map("event_type") @db.VarChar(64)
+  fromStatus             GuardianVerificationStatus? @map("from_status")
+  toStatus               GuardianVerificationStatus? @map("to_status")
+  reason                 String?                     @db.VarChar(500)
+  requestId              String                      @map("request_id") @db.VarChar(128)
+  occurredAt             DateTime                    @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  guardianRelationship GuardianRelationship @relation(fields: [guardianRelationshipId], references: [id], onDelete: Cascade)
+  actorUser            User                 @relation("UserGuardianVerificationEvents", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([guardianRelationshipId, occurredAt], map: "guardian_verification_events_rel_time_idx")
+  @@map("guardian_verification_events")
+}
+
+/// Delegated caregiver relationship (e.g., for Senior Zone or adult assistance).
+/// Requires explicit patient/guardian consent before any profile data is visible.
+model CaregiverRelationship {
+  id                String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  patientId         String                      @map("patient_id") @db.Uuid
+  caregiverUserId   String                      @map("caregiver_user_id") @db.Uuid
+  relationshipLabel String                      @map("relationship_label") @db.VarChar(100)
+  status            CaregiverRelationshipStatus @default(PENDING_CONSENT)
+  scope             CaregiverScope              @default(CARE_COORDINATION)
+  grantedByUserId   String                      @map("granted_by_user_id") @db.Uuid
+  grantedAt         DateTime?                   @map("granted_at") @db.Timestamptz(6)
+  expiresAt         DateTime?                   @map("expires_at") @db.Timestamptz(6)
+  revokedAt         DateTime?                   @map("revoked_at") @db.Timestamptz(6)
+  revocationReason  String?                     @map("revocation_reason") @db.VarChar(500)
+  createdAt         DateTime                    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime                    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  patient       PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  caregiverUser User           @relation("UserCaregiverRelationships", fields: [caregiverUserId], references: [id], onDelete: Restrict)
+  grantedByUser User           @relation("UserGrantedCaregiverRelationships", fields: [grantedByUserId], references: [id], onDelete: Restrict)
+
+  @@unique([patientId, caregiverUserId], map: "caregiver_relationships_patient_caregiver_unique")
+  @@index([caregiverUserId, status], map: "caregiver_relationships_caregiver_status_idx")
+  @@map("caregiver_relationships")
+}
+
+/// Explicit deny-by-default ReBAC consent grant.
+/// Every non-owner, non-verified-guardian access MUST be backed by an ACTIVE,
+/// non-expired, non-revoked consent grant matching the requested purpose.
+model PatientConsentGrant {
+  id                    String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  patientId             String             @map("patient_id") @db.Uuid
+  granteeType           ConsentGranteeType @map("grantee_type")
+  granteeUserId         String?            @map("grantee_user_id") @db.Uuid
+  granteeOrganizationId String?            @map("grantee_organization_id") @db.Uuid
+  purpose               ConsentPurpose
+  status                ConsentGrantStatus @default(ACTIVE)
+  grantedByUserId       String             @map("granted_by_user_id") @db.Uuid
+  grantedAt             DateTime           @default(now()) @map("granted_at") @db.Timestamptz(6)
+  expiresAt             DateTime?          @map("expires_at") @db.Timestamptz(6)
+  revokedAt             DateTime?          @map("revoked_at") @db.Timestamptz(6)
+  revocationReason      String?            @map("revocation_reason") @db.VarChar(500)
+  createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  patient             PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  granteeUser         User?          @relation("UserReceivedConsentGrants", fields: [granteeUserId], references: [id], onDelete: Restrict)
+  granteeOrganization Organization?  @relation("OrgReceivedConsentGrants", fields: [granteeOrganizationId], references: [id], onDelete: Restrict)
+  grantedByUser       User           @relation("UserIssuedConsentGrants", fields: [grantedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([patientId, status, purpose], map: "patient_consent_grants_patient_status_idx")
+  @@index([granteeUserId, status], map: "patient_consent_grants_grantee_user_idx")
+  @@index([granteeOrganizationId, status], map: "patient_consent_grants_grantee_org_idx")
+  @@map("patient_consent_grants")
+}
+
+/// Append-only audit log for patient identity, guardian, caregiver & consent events.
+/// Protected by PostgreSQL immutability trigger (`ERRCODE 42501` on UPDATE/DELETE).
+model PatientAccessAuditEvent {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  patientId   String   @map("patient_id") @db.Uuid
+  actorUserId String   @map("actor_user_id") @db.Uuid
+  action      String   @db.VarChar(80)
+  outcome     String   @db.VarChar(24)
+  reasonCode  String   @map("reason_code") @db.VarChar(80)
+  requestId   String   @map("request_id") @db.VarChar(128)
+  metadata    Json     @default("{}")
+  occurredAt  DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  patient   PatientProfile @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  actorUser User           @relation("UserPatientAccessAudits", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([patientId, occurredAt], map: "patient_access_audit_patient_time_idx")
+  @@index([actorUserId, occurredAt], map: "patient_access_audit_actor_time_idx")
+  @@map("patient_access_audit_events")
+}

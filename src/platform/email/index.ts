@@ -238,3 +238,36 @@ export function buildOrganizationInvitationEmail(params: {
     },
   };
 }
+
+
+/**
+ * Builds a family group invitation email.
+ * Plaintext token is carried ONLY in the outgoing message body and isolated
+ * `testMeta` (for local test mailbox verification) — NEVER persisted or logged.
+ */
+export function buildFamilyInvitationEmail(params: {
+  readonly to: string;
+  readonly familyGroupName: string;
+  readonly role: string;
+  readonly inviteUrl: string;
+  readonly token: string;
+  readonly expiresAtIso: string;
+}): EmailMessage {
+  const safeGroup = escapeHtml(params.familyGroupName);
+  const safeRole = escapeHtml(params.role);
+  const safeUrl = escapeHtml(params.inviteUrl);
+
+  return {
+    kind: "FAMILY_INVITATION",
+    to: params.to,
+    subject: `MediSphere Family Invitation — ${params.familyGroupName}`,
+    text: `You have been invited to join the MediSphere family group "${params.familyGroupName}" as ${params.role}.\n\nNote: Family group membership does NOT automatically grant access to your private medical records.\n\nAccept using your verified MediSphere account (${params.to}):\n${params.inviteUrl}\n\nExpires on ${params.expiresAtIso}.`,
+    html: `<p>You have been invited to join the MediSphere family group <strong>${safeGroup}</strong> as <strong>${safeRole}</strong>.</p><p><em>Privacy Notice:</em> Family membership does not automatically grant access to your private health profile or medical records.</p><p><a href="${safeUrl}">Review &amp; Accept Family Invitation</a></p><p>Expires on ${escapeHtml(params.expiresAtIso)}.</p>`,
+    testMeta: {
+      inviteUrl: params.inviteUrl,
+      token: params.token,
+      familyGroupName: params.familyGroupName,
+      role: params.role,
+    },
+  };
+}

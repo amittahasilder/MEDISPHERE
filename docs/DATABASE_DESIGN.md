@@ -36,3 +36,14 @@
 
 - Runtime roles (`medisphere_dev_app`, `medisphere_test_app`) enforce `NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOBYPASSRLS`, `NOREPLICATION`, explicit `10s` `statement_timeout`, and no `_prisma_migrations` access.
 - Migration roles (`medisphere_dev_migrator`, `medisphere_test_migrator`) are strictly excluded from `.env.local` runtime config.
+
+
+## STEP 07A — Patient Subject Identity, Family, Guardian & Consent Foundation
+- **Schema File:** `prisma/schema/30_patients_family.prisma`
+- **Migrations:** `20261214092555_patients_family_guardian_consent_rls` (#12) and `20261214093500_fix_family_rls_non_recursive` (#13, one-way non-recursive `family_groups` ← `family_members` `FORCE RLS`) across `medisphere_dev` and `medisphere_test`.
+- **Tables Added (all `ENABLE` + `FORCE ROW LEVEL SECURITY`, `0 BYPASSRLS`):** `patients`, `patient_emergency_contacts`, `patient_baseline_profiles`, `family_groups`, `family_members`, `family_invitations`, `guardian_relationships`, `caregiver_relationships`, `patient_consent_grants`, and append-only `patient_access_audit_events` (`ERRCODE 42501`).
+- **Key DB Constraints:** `patients_minor_no_auth_credentials` (`GUARDIAN_MANAGED_MINOR` requires `user_id IS NULL AND age_zone = 'KIDS'`), `patients_dob_not_future`, non-recursive FORCE RLS excluding `PLATFORM_ADMIN` and `family_members` from private patient/baseline records.
+
+- **STEP 07B Verification:** All 13 migrations preserved without schema changes; `family_groups` and `family_invitations` mutations use `SELECT ... FOR UPDATE` row locks for concurrency-safe commercial seat enforcement and single-use invitation acceptance.
+
+- **STEP 07C Guardian & Adulthood Migration:** Applied migration #14 (`20261214102624_guardian_verification_disputes_adulthood_rls`) adding `ADDITIONAL_INFO_REQUIRED`, `REJECTED`, `SUSPENDED` to `GuardianVerificationStatus`, `AdulthoodTransitionStatus`, dispute columns + `guardian_relationships_dispute_consistent` CHECK, append-only `guardian_verification_events` (`ERRCODE 42501`), and upgraded `FORCE RLS` requiring `gr.is_disputed = false` and `age(CURRENT_DATE, date_of_birth) < INTERVAL '18 years'`.

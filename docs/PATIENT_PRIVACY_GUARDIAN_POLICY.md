@@ -1,0 +1,23 @@
+# MediSphere — Patient Privacy, Guardian Authority & Consent Policy (STEP 07A)
+
+## Core Non-Negotiable Invariants
+1. **No Independent Minor Registration:** Anyone under 18 (`deriveAgeZoneFromDob(dob) === "KIDS"`) is rejected by `assertEligibleForSelfRegistration` and blocked at the database layer by `patients_minor_no_auth_credentials` (`subject_type = 'GUARDIAN_MANAGED_MINOR'` requires `user_id IS NULL`).
+2. **Family Membership Never Grants Medical Access:** Joining a `family_groups` workspace (`family_members`) never grants RLS visibility or ReBAC permission to view another member's `patients`, `patient_baseline_profiles`, or `patient_emergency_contacts` records.
+3. **Platform Administrators Excluded from Default Clinical/Baseline Access:** PostgreSQL `FORCE ROW LEVEL SECURITY` on `patients`, `patient_emergency_contacts`, and `patient_baseline_profiles` explicitly excludes `app.actor_scope = 'PLATFORM_ADMIN'` from automatic read/write access.
+4. **Verified Guardian Authority Only:** Access to a `GUARDIAN_MANAGED_MINOR` requires a `guardian_relationships` row with `verification_status = 'VERIFIED'`, `revoked_at IS NULL`, and `(expires_at IS NULL OR expires_at > now())`. Pending, revoked, or expired guardians see zero rows.
+5. **Explicit, Purpose-Scoped, Revocable Consent:** Non-owner, non-guardian access requires an `ACTIVE`, non-revoked, non-expired `patient_consent_grants` row matching the requested purpose (`PROFILE_VIEW`, `EMERGENCY_PROFILE_VIEW`, `CARE_COORDINATION`, `CLINICAL_CONSULTATION`, `FAMILY_WELLNESS_SUMMARY`). Revoking consent removes PostgreSQL RLS visibility immediately.
+6. **Immutable Access Audit Trail:** `patient_access_audit_events` is protected by `patient_access_audit_events_immutable` (`BEFORE UPDATE OR DELETE`, `ERRCODE 42501`).
+7. **Subscriptions Never Buy Medical Access:** `evaluatePatientAccessDecision` explicitly denies cross-patient access backed solely by a paid subscription (`DENY_SUBSCRIPTION_NEVER_GRANTS_MEDICAL_ACCESS`).
+
+
+## Application-to-Database Authorization Trust Boundary (STEP 07B)
+- Every patient profile and emergency contact operation enforces **dual-layer authorization**:
+  1. Server-side ReBAC (`authorizePatientSubjectAccess` + `evaluatePatientAccessDecision`) evaluating live PostgreSQL ownership, guardian verification, caregiver status, and explicit consent grants.
+  2. PostgreSQL `FORCE ROW LEVEL SECURITY` (`withUserAccountTransaction` with `actorScope: 'PATIENT'`) preventing cross-patient reads/writes even if application code were misconfigured.
+- Denied access attempts are written to `patient_access_audit_events` in an independent out-of-band transaction (`recordDeniedPatientAccessAudit`) so denials survive outer transaction rollbacks.
+- Raw family invitation tokens are hashed with SHA-256 (`token_hash`) before storage and are never returned by service APIs, logged, or persisted in audit metadata.
+
+
+## STEP 07C Guardian Disputes & Adulthood Boundary Enforcement
+- Disputed guardian relationships (`is_disputed = true`) and subjects who have reached 18 years of age (`age(CURRENT_DATE, date_of_birth) >= INTERVAL '18 years'`) fail closed automatically in both ReBAC (`DENY_GUARDIAN_DISPUTED`, `DENY_MINOR_GUARDIAN_EXPIRED_AT_ADULTHOOD`) and PostgreSQL `FORCE RLS` even without any background scheduler.
+- Historical patient records are never deleted on guardianship revocation or adulthood transition, and no authentication account is ever auto-linked.

@@ -5,7 +5,8 @@ export type EmailTemplateKind =
   | "TWO_FACTOR_OTP"
   | "SECURITY_ALERT"
   | "ACCOUNT_NOTIFICATION"
-  | "ORGANIZATION_INVITATION";
+  | "ORGANIZATION_INVITATION"
+  | "FAMILY_INVITATION";
 
 export type EmailDeliveryMode = "live_smtp" | "local_test" | "unconfigured";
 

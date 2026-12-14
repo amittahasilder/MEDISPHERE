@@ -97,6 +97,7 @@ model Organization {
   invoices             Invoice[]                         @relation("OrgInvoices")
   paymentTransactions  PaymentTransaction[]              @relation("OrgPaymentTransactions")
   refunds              Refund[]                          @relation("OrgRefunds")
+  receivedConsentGrants PatientConsentGrant[]            @relation("OrgReceivedConsentGrants")
 
   @@index([status], map: "organizations_status_idx")
   @@index([type], map: "organizations_type_idx")
