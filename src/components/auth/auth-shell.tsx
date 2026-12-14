@@ -59,6 +59,12 @@ export function AuthShell({
             >
               {dict.navHome}
             </Link>
+            <Link
+              href="/pricing"
+              className="rounded px-2 py-1 text-slate-700 hover:bg-teal-50 hover:text-teal-800"
+            >
+              {locale === "bn" ? "মূল্য তালিকা" : "Pricing"}
+            </Link>
 
             {isAuthenticated ? (
               <>
@@ -67,6 +73,18 @@ export function AuthShell({
                   className="rounded px-2 py-1 text-slate-700 hover:bg-slate-100 hover:text-slate-900"
                 >
                   {dict.navAccount}
+                </Link>
+                <Link
+                  href="/account/subscriptions"
+                  className="rounded px-2 py-1 text-slate-700 hover:bg-teal-50 hover:text-teal-800"
+                >
+                  {locale === "bn" ? "সাবস্ক্রিপশন" : "Subscriptions"}
+                </Link>
+                <Link
+                  href="/account/billing"
+                  className="rounded px-2 py-1 text-slate-700 hover:bg-teal-50 hover:text-teal-800"
+                >
+                  {locale === "bn" ? "বিলিং" : "Billing"}
                 </Link>
                 <Link
                   href="/account/workspaces"

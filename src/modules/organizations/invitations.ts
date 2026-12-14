@@ -5,10 +5,10 @@ import {
   recordAuthSecurityEvent,
   writeSecurityAuditInTransaction,
 } from "@/modules/auth";
+import { evaluateStaffSeatCapacityInTx } from "@/modules/subscriptions";
 import {
   ORGANIZATION_PERMISSIONS,
   canAssignOrganizationRole,
-  defaultEntitlementEvaluator,
   isReservedFutureOrganizationRole,
 } from "@/platform/authz";
 import {
@@ -17,7 +17,10 @@ import {
 } from "@/platform/authz/server";
 import { getServerEnv } from "@/platform/config/env";
 import { getPrismaClient } from "@/platform/db/prisma";
-import { withSelfInvitationLookupTransaction } from "@/platform/db/tenant-context";
+import {
+  withPlatformSystemTransaction,
+  withSelfInvitationLookupTransaction,
+} from "@/platform/db/tenant-context";
 import {
   buildOrganizationInvitationEmail,
   sendPlatformEmail,
@@ -288,6 +291,10 @@ export async function createOrganizationInvitation(params: {
         );
       }
 
+      await tx.$queryRaw`
+        SELECT id FROM public.organizations WHERE id = ${orgContext.organizationId}::uuid FOR UPDATE
+      `;
+
       const [activeMembersCount, pendingInvitesCount] = await Promise.all([
         tx.organizationMember.count({
           where: {
@@ -304,11 +311,14 @@ export async function createOrganizationInvitation(params: {
         }),
       ]);
 
-      const seatCheck =
-        await defaultEntitlementEvaluator.evaluateStaffSeatCapacity(
-          orgContext.organizationId,
-          activeMembersCount + pendingInvitesCount,
-        );
+      const seatCheck = await evaluateStaffSeatCapacityInTx(tx, {
+        organizationId: orgContext.organizationId,
+        tenantId: orgContext.tenantId,
+        currentOccupiedSeats: activeMembersCount + pendingInvitesCount,
+        actorUserId: params.actor.userId,
+        requestId: params.requestId,
+        now,
+      });
       if (!seatCheck.allowed) {
         throw new ConflictError(seatCheck.reason);
       }
@@ -421,7 +431,8 @@ export async function acceptOrganizationInvitation(params: {
     assignedBranchId: string | null;
   };
   try {
-    accepted = await withSelfInvitationLookupTransaction(
+    // 1. Validate invitation ownership via SELF_INVITATION_LOOKUP RLS first
+    const lookup = await withSelfInvitationLookupTransaction(
       prisma,
       {
         actorUserId: params.actor.userId,
@@ -429,6 +440,44 @@ export async function acceptOrganizationInvitation(params: {
         requestId: params.requestId,
       },
       async (tx) => {
+        const candidate = await tx.organizationInvitation.findUnique({
+          where: { tokenHash },
+          select: {
+            id: true,
+            organizationId: true,
+            tenantId: true,
+            email: true,
+            status: true,
+            expiresAt: true,
+          },
+        });
+        if (
+          !candidate ||
+          candidate.status !== "PENDING" ||
+          candidate.expiresAt.getTime() <= Date.now() ||
+          candidate.email.toLowerCase() !== actorEmail
+        ) {
+          throw new AuthorizationError(
+            "This invitation is invalid, expired, already used, revoked, or belongs to a different verified email.",
+          );
+        }
+        return candidate;
+      },
+    );
+
+    // 2. Atomically lock organization, enforce live enterprise seat capacity, and activate membership
+    accepted = await withPlatformSystemTransaction(
+      prisma,
+      {
+        actorUserId: params.actor.userId,
+        actorScope: "SYSTEM",
+        requestId: params.requestId,
+      },
+      async (tx) => {
+      await tx.$queryRaw`
+        SELECT id FROM public.organizations WHERE id = ${lookup.organizationId}::uuid FOR UPDATE
+      `;
+
       const updatedRows = await tx.$queryRaw<
         Array<{
           id: string;
@@ -489,14 +538,32 @@ export async function acceptOrganizationInvitation(params: {
           },
         },
       });
+      if (existingMembership && existingMembership.status !== "REMOVED") {
+        throw new ConflictError(
+          "You already hold a membership in this organization.",
+        );
+      }
+
+      // Enforce enterprise seat activation capacity (blocks activation after downgrade/expiration)
+      const activeMembersCount = await tx.organizationMember.count({
+        where: {
+          organizationId: row.organization_id,
+          status: { in: ["ACTIVE", "SUSPENDED"] },
+        },
+      });
+      const activationCapacity = await evaluateStaffSeatCapacityInTx(tx, {
+        organizationId: row.organization_id,
+        tenantId: row.tenant_id,
+        currentOccupiedSeats: activeMembersCount,
+        actorUserId: params.actor.userId,
+        requestId: params.requestId,
+      });
+      if (!activationCapacity.allowed) {
+        throw new ConflictError(activationCapacity.reason);
+      }
 
       let member;
       if (existingMembership) {
-        if (existingMembership.status !== "REMOVED") {
-          throw new ConflictError(
-            "You already hold a membership in this organization.",
-          );
-        }
         member = await tx.organizationMember.update({
           where: { id: existingMembership.id },
           data: {
@@ -743,8 +810,15 @@ export async function resendOrganizationInvitation(params: {
         : {}),
       requestId: params.requestId,
       ...(params.prisma ? { prisma: params.prisma } : {}),
+      transactionOptions: {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+      },
     },
     async (tx, orgContext) => {
+      await tx.$queryRaw`
+        SELECT id FROM public.organizations WHERE id = ${orgContext.organizationId}::uuid FOR UPDATE
+      `;
+
       const invite = await tx.organizationInvitation.findFirst({
         where: {
           id: params.invitationId,
@@ -757,6 +831,35 @@ export async function resendOrganizationInvitation(params: {
       });
       if (!invite) {
         throw new NotFoundError("Pending invitation was not found.");
+      }
+
+      const now = new Date();
+      const [activeMembersCount, otherPendingCount] = await Promise.all([
+        tx.organizationMember.count({
+          where: {
+            organizationId: orgContext.organizationId,
+            status: { in: ["ACTIVE", "SUSPENDED"] },
+          },
+        }),
+        tx.organizationInvitation.count({
+          where: {
+            organizationId: orgContext.organizationId,
+            id: { not: invite.id },
+            status: "PENDING",
+            expiresAt: { gt: now },
+          },
+        }),
+      ]);
+      const resendSeatCheck = await evaluateStaffSeatCapacityInTx(tx, {
+        organizationId: orgContext.organizationId,
+        tenantId: orgContext.tenantId,
+        currentOccupiedSeats: activeMembersCount + otherPendingCount,
+        actorUserId: params.actor.userId,
+        requestId: params.requestId,
+        now,
+      });
+      if (!resendSeatCheck.allowed) {
+        throw new ConflictError(resendSeatCheck.reason);
       }
 
       if (

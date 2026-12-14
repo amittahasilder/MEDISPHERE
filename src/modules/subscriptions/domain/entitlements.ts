@@ -103,14 +103,41 @@ export function evaluateSubscriptionCapability(
       entry.tier === subscription.tier,
   );
 
-  if (
-    plan &&
-    plan.entitlements.includes(capability as CommercialEntitlementKey)
-  ) {
-    return {
-      allowed: true,
-      basis: "COMMERCIAL_SUBSCRIPTION",
-    };
+  const featureDef = plan?.featureDefinitions.find(
+    (entry) => entry.featureKey === capability,
+  );
+
+  if (featureDef) {
+    if (featureDef.requiresContractConfig) {
+      return {
+        allowed: false,
+        basis: "DENIED_SUBSCRIPTION_INACTIVE_OR_TIER",
+      };
+    }
+    if (featureDef.valueType === "BOOLEAN") {
+      return {
+        allowed: featureDef.boolValue === true,
+        basis:
+          featureDef.boolValue === true
+            ? "COMMERCIAL_SUBSCRIPTION"
+            : "DENIED_SUBSCRIPTION_INACTIVE_OR_TIER",
+      };
+    }
+    if (featureDef.valueType === "INTEGER") {
+      const hasPositiveLimit = (featureDef.intLimit ?? 0n) > 0n;
+      return {
+        allowed: hasPositiveLimit,
+        basis: hasPositiveLimit
+          ? "COMMERCIAL_SUBSCRIPTION"
+          : "DENIED_SUBSCRIPTION_INACTIVE_OR_TIER",
+      };
+    }
+    if (featureDef.valueType === "UNLIMITED") {
+      return {
+        allowed: true,
+        basis: "COMMERCIAL_SUBSCRIPTION",
+      };
+    }
   }
 
   return {

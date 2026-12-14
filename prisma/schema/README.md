@@ -2,13 +2,14 @@
 
 Prisma `7.10.1` loads all `*.prisma` files recursively from `prisma/schema/` (configured via `prisma.config.ts`).
 
-## Active Files in STEP 05 (Foundation + Auth + RBAC/ReBAC + Multi-Tenant Organizations)
+## Active Files in STEP 06A (Foundation + Auth + RBAC/ReBAC + Orgs + Subscription Catalog)
 
 - `00_base.prisma` — Generator (`prisma-client`, output `src/generated/prisma`) and PostgreSQL datasource declaration.
 - `01_foundation.prisma` — Minimal non-speculative baseline (`platform_metadata`, `tenant_workspaces`, `tenant_scoped_settings`, `audit_events`).
 - `10_identity_auth.prisma` — Better Auth `1.7.30` compatible identity, multi-role `platform_role_assignments`, revocable database sessions (`mfa_verified_at`, `active_organization_id`, `active_branch_id`), accounts, verifications, two-factor MFA, persistent database rate limits, and append-only `security_events`.
 - `11_users_profiles.prisma` — User preferences (`EN_BD` / `BN_BD`), doctor credential verification (`doctor_applications`, append-only `doctor_verification_events`), and extended `organization_onboarding_requests`.
 - `14_organizations_memberships.prisma` — Multi-tenant `organizations` (anchored 1:1 to `tenant_workspaces`), `organization_branches`, `organization_members`, `organization_member_roles`, `organization_invitations`, `organization_settings`, and append-only `organization_verification_events` — all organization-scoped tables protected by `ENABLE` + `FORCE ROW LEVEL SECURITY`.
+- `20_subscriptions_entitlements.prisma` — Persistent 3-category subscription catalog foundation (`subscription_plans`, immutable versioned `plan_prices`, commercial `plan_entitlements`) with BDT minor-unit accounting and PostgreSQL `FORCE ROW LEVEL SECURITY`.
 
 ## Planned 17 Domain Schema Boundaries (Activated Incrementally)
 

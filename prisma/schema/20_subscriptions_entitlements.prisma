@@ -1,0 +1,418 @@
+// =============================================================================
+// MediSphere Modular Prisma 7 Schema — Three-Category Subscription Catalog,
+// Versioned Immutable Pricing, Entitlements & Subscription Lifecycle (STEP 06A–06B)
+// (20_subscriptions_entitlements.prisma)
+// =============================================================================
+// Remaining STEP 06C–06D tables (coupons, usage meters, invoices, payment
+// transactions, refunds, ledger journals/entries, idempotency keys) will be
+// activated in their dedicated checkpoints.
+//
+// Security & Safety Invariants:
+// - Stores monetary amounts strictly as integer BDT minor units (BigInt).
+// - `CUSTOM_QUOTE` prices MUST have `unit_amount_minor = NULL` (never 0) and
+//   require an explicit approved custom agreement reference + positive amount.
+// - At most ONE effective (`INCOMPLETE`, `TRIALING`, `ACTIVE`, `PAST_DUE`)
+//   subscription per `(owner_type, owner_id, category)` via partial unique indexes.
+// - Subscriptions NEVER delete customer data upon expiration and NEVER grant
+//   BMDC verification, clinical prescribing, diagnosis, or admin privileges.
+
+enum SubscriptionCategory {
+  PATIENT
+  DOCTOR
+  ENTERPRISE
+}
+
+enum PlanTierCode {
+  FREE
+  PLUS
+  PREMIUM_FAMILY
+  PRO
+  ELITE
+  STARTER
+  BUSINESS
+  ENTERPRISE
+}
+
+enum SubscriptionOwnerType {
+  USER
+  ORGANIZATION
+}
+
+enum BillingInterval {
+  MONTHLY
+  ANNUAL
+}
+
+enum PricingMode {
+  FREE
+  FIXED
+  CUSTOM_QUOTE
+}
+
+enum EntitlementValueType {
+  BOOLEAN
+  INTEGER
+  UNLIMITED
+}
+
+enum SubscriptionStatus {
+  INCOMPLETE
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  EXPIRED
+  CANCELED
+}
+
+enum UsageRecordAction {
+  CONSUME
+  RESERVE
+  RELEASE
+  COMMIT_RESERVATION
+}
+
+enum CouponDiscountType {
+  PERCENTAGE_BPS
+  FIXED_BDT_MINOR
+}
+
+enum CouponRedemptionStatus {
+  RESERVED
+  REDEEMED
+  RELEASED
+  EXPIRED
+}
+
+model SubscriptionPlan {
+  id               String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code             String                @unique @db.VarChar(60)
+  category         SubscriptionCategory
+  tierCode         PlanTierCode          @map("tier_code")
+  displayName      String                @map("display_name") @db.VarChar(120)
+  description      String                @db.VarChar(500)
+  allowedOwnerType SubscriptionOwnerType @map("allowed_owner_type")
+  trialEligible    Boolean               @default(false) @map("trial_eligible")
+  defaultTrialDays Int                   @default(0) @map("default_trial_days")
+  sortOrder        Int                   @default(0) @map("sort_order")
+  isActive         Boolean               @default(true) @map("is_active")
+  createdAt        DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  prices        PlanPrice[]
+  entitlements  PlanEntitlement[]
+  subscriptions Subscription[]
+
+  @@unique([category, tierCode], map: "subscription_plans_category_tier_unique")
+  @@index([category, isActive, sortOrder], map: "subscription_plans_cat_active_sort_idx")
+  @@map("subscription_plans")
+}
+
+/// Versioned immutable price schedule in integer BDT minor units (paisa).
+/// Historical rows cannot have financial terms edited or deleted (trigger enforced).
+model PlanPrice {
+  id               String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  planId           String          @map("plan_id") @db.Uuid
+  billingInterval  BillingInterval @map("billing_interval")
+  pricingMode      PricingMode     @map("pricing_mode")
+  currency         String          @default("BDT") @db.Char(3)
+  unitAmountMinor  BigInt?         @map("unit_amount_minor")
+  version          Int
+  isDevPlaceholder Boolean         @default(true) @map("is_dev_placeholder")
+  effectiveFrom    DateTime        @default(now()) @map("effective_from") @db.Timestamptz(6)
+  effectiveTo      DateTime?       @map("effective_to") @db.Timestamptz(6)
+  isActive         Boolean         @default(true) @map("is_active")
+  createdByUserId  String?         @map("created_by_user_id") @db.Uuid
+  createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  plan                       SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+  activeSubscriptions           Subscription[]    @relation("SubscriptionCurrentPrice")
+  pendingUpgradeSubscriptions   Subscription[]    @relation("SubscriptionPendingUpgradePrice")
+  pendingDowngradeSubscriptions Subscription[]    @relation("SubscriptionPendingDowngradePrice")
+  invoices                      Invoice[]         @relation("InvoicePlanPrice")
+  invoiceLineItems              InvoiceLineItem[] @relation("LineItemPlanPrice")
+
+  @@unique([planId, billingInterval, currency, version], map: "plan_prices_plan_interval_currency_ver_unique")
+  @@index([planId, isActive], map: "plan_prices_plan_active_idx")
+  @@map("plan_prices")
+}
+
+/// Strictly commercial feature flags & quantitative SaaS quota definitions per plan.
+/// Clinical, BMDC verification, and platform security privileges are prohibited here.
+model PlanEntitlement {
+  id                     String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  planId                 String               @map("plan_id") @db.Uuid
+  featureKey             String               @map("feature_key") @db.VarChar(80)
+  valueType              EntitlementValueType @map("value_type")
+  boolValue              Boolean?             @map("bool_value")
+  intLimit               BigInt?              @map("int_limit")
+  requiresContractConfig Boolean              @default(false) @map("requires_contract_config")
+  isPublicVisible        Boolean              @default(true) @map("is_public_visible")
+  createdAt              DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  plan SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+
+  @@unique([planId, featureKey], map: "plan_entitlements_plan_feature_unique")
+  @@index([featureKey], map: "plan_entitlements_feature_idx")
+  @@map("plan_entitlements")
+}
+
+/// Persistent individual (`USER`) or workspace (`ORGANIZATION`) subscription lifecycle.
+/// Dual partial unique indexes guarantee at most ONE effective subscription per (owner, category).
+model Subscription {
+  id                          String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerType                   SubscriptionOwnerType @map("owner_type")
+  ownerUserId                 String?               @map("owner_user_id") @db.Uuid
+  ownerOrganizationId         String?               @map("owner_organization_id") @db.Uuid
+  tenantId                    String?               @map("tenant_id") @db.Uuid
+  category                    SubscriptionCategory
+  planId                      String                @map("plan_id") @db.Uuid
+  planPriceId                 String                @map("plan_price_id") @db.Uuid
+  pendingUpgradePlanPriceId   String?               @map("pending_upgrade_plan_price_id") @db.Uuid
+  pendingDowngradePlanPriceId String?               @map("pending_downgrade_plan_price_id") @db.Uuid
+  status                      SubscriptionStatus
+  billingInterval             BillingInterval       @map("billing_interval")
+  billingAnchorDay            Int                   @map("billing_anchor_day")
+  currentPeriodStart          DateTime              @map("current_period_start") @db.Timestamptz(6)
+  currentPeriodEnd            DateTime              @map("current_period_end") @db.Timestamptz(6)
+  trialStartsAt               DateTime?             @map("trial_starts_at") @db.Timestamptz(6)
+  trialEndsAt                 DateTime?             @map("trial_ends_at") @db.Timestamptz(6)
+  gracePeriodEndsAt           DateTime?             @map("grace_period_ends_at") @db.Timestamptz(6)
+  cancelAtPeriodEnd           Boolean               @default(false) @map("cancel_at_period_end")
+  canceledAt                  DateTime?             @map("canceled_at") @db.Timestamptz(6)
+  cancellationReason          String?               @map("cancellation_reason") @db.VarChar(500)
+  expiresAt                   DateTime?             @map("expires_at") @db.Timestamptz(6)
+  customAgreementRef          String?               @map("custom_agreement_ref") @db.VarChar(120)
+  customAgreedAmountMinor     BigInt?               @map("custom_agreed_amount_minor")
+  idempotencyKey              String?               @unique @map("idempotency_key") @db.VarChar(128)
+  createdByUserId             String                @map("created_by_user_id") @db.Uuid
+  createdAt                   DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                   DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  ownerUser                User?                        @relation("UserOwnedSubscriptions", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  ownerOrganization        Organization?                @relation("OrgOwnedSubscriptions", fields: [ownerOrganizationId], references: [id], onDelete: Restrict)
+  plan                     SubscriptionPlan             @relation(fields: [planId], references: [id], onDelete: Restrict)
+  planPrice                PlanPrice                    @relation("SubscriptionCurrentPrice", fields: [planPriceId], references: [id], onDelete: Restrict)
+  pendingUpgradePlanPrice  PlanPrice?                   @relation("SubscriptionPendingUpgradePrice", fields: [pendingUpgradePlanPriceId], references: [id], onDelete: SetNull)
+  pendingDowngradePlanPrice PlanPrice?                  @relation("SubscriptionPendingDowngradePrice", fields: [pendingDowngradePlanPriceId], references: [id], onDelete: SetNull)
+  lifecycleEvents          SubscriptionLifecycleEvent[]
+  usageRecords             UsageRecord[]
+  couponRedemptions        CouponRedemption[]
+  invoices                 Invoice[]                    @relation("SubscriptionInvoices")
+  paymentTransactions      PaymentTransaction[]         @relation("SubscriptionPaymentTransactions")
+
+  @@index([ownerUserId, category, status], map: "subscriptions_user_cat_status_idx")
+  @@index([ownerOrganizationId, category, status], map: "subscriptions_org_cat_status_idx")
+  @@index([tenantId], map: "subscriptions_tenant_idx")
+  @@index([status, currentPeriodEnd], map: "subscriptions_status_period_end_idx")
+  @@map("subscriptions")
+}
+
+/// Append-only subscription lifecycle audit & state transition ledger.
+/// Protected by PostgreSQL statement-level immutability trigger (`ERRCODE 42501`).
+model SubscriptionLifecycleEvent {
+  id                   String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  subscriptionId       String              @map("subscription_id") @db.Uuid
+  tenantId             String?             @map("tenant_id") @db.Uuid
+  eventType            String              @map("event_type") @db.VarChar(80)
+  previousStatus       SubscriptionStatus? @map("previous_status")
+  newStatus            SubscriptionStatus  @map("new_status")
+  fromPlanPriceId      String?             @map("from_plan_price_id") @db.Uuid
+  toPlanPriceId        String?             @map("to_plan_price_id") @db.Uuid
+  prorationCreditMinor BigInt?             @map("proration_credit_minor")
+  prorationChargeMinor BigInt?             @map("proration_charge_minor")
+  netAmountMinor       BigInt?             @map("net_amount_minor")
+  actorUserId          String              @map("actor_user_id") @db.Uuid
+  idempotencyKey       String?             @map("idempotency_key") @db.VarChar(128)
+  requestId            String              @map("request_id") @db.VarChar(128)
+  metadata             Json?
+  occurredAt           DateTime            @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+
+  @@index([subscriptionId, occurredAt], map: "subscription_lifecycle_events_sub_occurred_idx")
+  @@index([tenantId], map: "subscription_lifecycle_events_tenant_idx")
+  @@map("subscription_lifecycle_events")
+}
+
+/// Prevents trial abuse (one trial per `(owner, category)` even across cancels/expirations).
+model SubscriptionTrialHistory {
+  id                  String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerType           SubscriptionOwnerType @map("owner_type")
+  ownerUserId         String?               @map("owner_user_id") @db.Uuid
+  ownerOrganizationId String?               @map("owner_organization_id") @db.Uuid
+  tenantId            String?               @map("tenant_id") @db.Uuid
+  category            SubscriptionCategory
+  subscriptionId      String                @map("subscription_id") @db.Uuid
+  grantedAt           DateTime              @default(now()) @map("granted_at") @db.Timestamptz(6)
+
+  @@index([tenantId], map: "subscription_trial_history_tenant_idx")
+  @@map("subscription_trial_history")
+}
+
+/// Authorized customer-specific commercial entitlement overrides (e.g. custom
+/// enterprise contracts or support adjustments). Never alters clinical/security privileges.
+/// Restricted to MFA + recent-auth verified FINANCE_ADMIN / SUPER_ADMIN via RLS & authz.
+model SubscriptionEntitlementOverride {
+  id                  String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerType           SubscriptionOwnerType @map("owner_type")
+  ownerUserId         String?               @map("owner_user_id") @db.Uuid
+  ownerOrganizationId String?               @map("owner_organization_id") @db.Uuid
+  tenantId            String?               @map("tenant_id") @db.Uuid
+  category            SubscriptionCategory
+  featureKey          String                @map("feature_key") @db.VarChar(80)
+  valueType           EntitlementValueType  @map("value_type")
+  boolValue           Boolean?              @map("bool_value")
+  intLimit            BigInt?               @map("int_limit")
+  reason              String                @db.VarChar(500)
+  startsAt            DateTime              @default(now()) @map("starts_at") @db.Timestamptz(6)
+  expiresAt           DateTime?             @map("expires_at") @db.Timestamptz(6)
+  isActive            Boolean               @default(true) @map("is_active")
+  grantedByUserId     String                @map("granted_by_user_id") @db.Uuid
+  revokedByUserId     String?               @map("revoked_by_user_id") @db.Uuid
+  revokedAt           DateTime?             @map("revoked_at") @db.Timestamptz(6)
+  createdAt           DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  ownerUser         User?         @relation("UserEntitlementOverrides", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  ownerOrganization Organization? @relation("OrgEntitlementOverrides", fields: [ownerOrganizationId], references: [id], onDelete: Restrict)
+
+  @@index([ownerUserId, category, featureKey, isActive], map: "sub_entitlement_overrides_user_idx")
+  @@index([ownerOrganizationId, category, featureKey, isActive], map: "sub_entitlement_overrides_org_idx")
+  @@index([tenantId], map: "sub_entitlement_overrides_tenant_idx")
+  @@map("subscription_entitlement_overrides")
+}
+
+/// Persistent monthly usage counter keyed by (owner, category, metric_key, window_start).
+/// Keying by owner + calendar month window (rather than plan/interval) prevents customers
+/// from resetting consumed usage by switching tiers or billing intervals.
+model UsageMeter {
+  id                  String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerType           SubscriptionOwnerType @map("owner_type")
+  ownerUserId         String?               @map("owner_user_id") @db.Uuid
+  ownerOrganizationId String?               @map("owner_organization_id") @db.Uuid
+  tenantId            String?               @map("tenant_id") @db.Uuid
+  category            SubscriptionCategory
+  metricKey           String                @map("metric_key") @db.VarChar(80)
+  windowStart         DateTime              @map("window_start") @db.Timestamptz(6)
+  windowEnd           DateTime              @map("window_end") @db.Timestamptz(6)
+  consumedUnits       BigInt                @default(0) @map("consumed_units")
+  reservedUnits       BigInt                @default(0) @map("reserved_units")
+  createdAt           DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  ownerUser         User?         @relation("UserUsageMeters", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  ownerOrganization Organization? @relation("OrgUsageMeters", fields: [ownerOrganizationId], references: [id], onDelete: Restrict)
+  records           UsageRecord[]
+
+  @@index([ownerUserId, category, metricKey, windowStart], map: "usage_meters_user_lookup_idx")
+  @@index([ownerOrganizationId, category, metricKey, windowStart], map: "usage_meters_org_lookup_idx")
+  @@index([tenantId], map: "usage_meters_tenant_idx")
+  @@map("usage_meters")
+}
+
+/// Append-only idempotent usage event ledger.
+/// Protected by PostgreSQL statement-level immutability trigger (`ERRCODE 42501`).
+model UsageRecord {
+  id                  String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  meterId             String                @map("meter_id") @db.Uuid
+  subscriptionId      String?               @map("subscription_id") @db.Uuid
+  ownerType           SubscriptionOwnerType @map("owner_type")
+  ownerUserId         String?               @map("owner_user_id") @db.Uuid
+  ownerOrganizationId String?               @map("owner_organization_id") @db.Uuid
+  tenantId            String?               @map("tenant_id") @db.Uuid
+  category            SubscriptionCategory
+  metricKey           String                @map("metric_key") @db.VarChar(80)
+  action              UsageRecordAction
+  units               BigInt
+  reservationId       String?               @map("reservation_id") @db.Uuid
+  idempotencyKey      String                @map("idempotency_key") @db.VarChar(128)
+  actorUserId         String                @map("actor_user_id") @db.Uuid
+  requestId           String                @map("request_id") @db.VarChar(128)
+  metadata            Json?
+  occurredAt          DateTime              @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  meter             UsageMeter    @relation(fields: [meterId], references: [id], onDelete: Restrict)
+  subscription      Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  ownerUser         User?         @relation("UserUsageRecords", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  ownerOrganization Organization? @relation("OrgUsageRecords", fields: [ownerOrganizationId], references: [id], onDelete: Restrict)
+
+  @@index([meterId, occurredAt], map: "usage_records_meter_occurred_idx")
+  @@index([reservationId, action], map: "usage_records_reservation_action_idx")
+  @@index([tenantId], map: "usage_records_tenant_idx")
+  @@map("usage_records")
+}
+
+/// Promotional discount coupon catalog managed by MFA + recent-auth verified finance admins.
+model Coupon {
+  id                     String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code                   String               @unique @db.VarChar(64)
+  displayName            String               @map("display_name") @db.VarChar(120)
+  description            String?              @db.VarChar(500)
+  discountType           CouponDiscountType   @map("discount_type")
+  discountBps            Int?                 @map("discount_bps")
+  discountMinor          BigInt?              @map("discount_minor")
+  validFrom              DateTime             @map("valid_from") @db.Timestamptz(6)
+  validUntil             DateTime?            @map("valid_until") @db.Timestamptz(6)
+  restrictedCategory     SubscriptionCategory? @map("restricted_category")
+  eligiblePlanCodes      String[]             @default([]) @map("eligible_plan_codes")
+  eligibleIntervals      BillingInterval[]    @default([]) @map("eligible_intervals")
+  minPurchaseMinor       BigInt?              @map("min_purchase_minor")
+  maxDiscountMinor       BigInt?              @map("max_discount_minor")
+  maxGlobalRedemptions   Int?                 @map("max_global_redemptions")
+  maxPerOwnerRedemptions Int?                 @map("max_per_owner_redemptions")
+  firstPurchaseOnly      Boolean              @default(false) @map("first_purchase_only")
+  isActive               Boolean              @default(true) @map("is_active")
+  currentReservedCount   Int                  @default(0) @map("current_reserved_count")
+  currentRedeemedCount   Int                  @default(0) @map("current_redeemed_count")
+  createdByUserId        String               @map("created_by_user_id") @db.Uuid
+  deactivatedAt          DateTime?            @map("deactivated_at") @db.Timestamptz(6)
+  createdAt              DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  redemptions CouponRedemption[]
+
+  @@index([isActive, validFrom, validUntil], map: "coupons_active_validity_idx")
+  @@map("coupons")
+}
+
+/// Persistent coupon reservations & finalized redemptions linked to checkout/payment settlement.
+/// `REDEEMED` rows are immutable via trigger and finalized ONLY after verified settlement.
+model CouponRedemption {
+  id                   String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  couponId             String                 @map("coupon_id") @db.Uuid
+  subscriptionId       String                 @map("subscription_id") @db.Uuid
+  ownerType            SubscriptionOwnerType  @map("owner_type")
+  ownerUserId          String?                @map("owner_user_id") @db.Uuid
+  ownerOrganizationId  String?                @map("owner_organization_id") @db.Uuid
+  tenantId             String?                @map("tenant_id") @db.Uuid
+  category             SubscriptionCategory
+  planCode             String                 @map("plan_code") @db.VarChar(60)
+  billingInterval      BillingInterval        @map("billing_interval")
+  pricingMode          PricingMode            @map("pricing_mode")
+  originalAmountMinor  BigInt                 @map("original_amount_minor")
+  discountAmountMinor  BigInt                 @map("discount_amount_minor")
+  finalAmountMinor     BigInt                 @map("final_amount_minor")
+  status               CouponRedemptionStatus
+  reservationExpiresAt DateTime?              @map("reservation_expires_at") @db.Timestamptz(6)
+  redeemedAt           DateTime?              @map("redeemed_at") @db.Timestamptz(6)
+  releasedAt           DateTime?              @map("released_at") @db.Timestamptz(6)
+  releaseReason        String?                @map("release_reason") @db.VarChar(300)
+  idempotencyKey       String?                @map("idempotency_key") @db.VarChar(128)
+  actorUserId          String                 @map("actor_user_id") @db.Uuid
+  requestId            String                 @map("request_id") @db.VarChar(128)
+  createdAt            DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  coupon            Coupon        @relation(fields: [couponId], references: [id], onDelete: Restrict)
+  subscription      Subscription  @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  ownerUser         User?         @relation("UserCouponRedemptions", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  ownerOrganization Organization? @relation("OrgCouponRedemptions", fields: [ownerOrganizationId], references: [id], onDelete: Restrict)
+
+  @@index([couponId, status], map: "coupon_redemptions_coupon_status_idx")
+  @@index([ownerUserId, couponId, status], map: "coupon_redemptions_user_coupon_idx")
+  @@index([ownerOrganizationId, couponId, status], map: "coupon_redemptions_org_coupon_idx")
+  @@index([subscriptionId, status], map: "coupon_redemptions_sub_status_idx")
+  @@index([tenantId], map: "coupon_redemptions_tenant_idx")
+  @@map("coupon_redemptions")
+}

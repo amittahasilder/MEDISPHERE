@@ -17,9 +17,11 @@
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
+    "test:e2e": "playwright test",
     "test:watch": "vitest",
     "db:provision:local": "node scripts/db/provision-local.mjs",
     "db:verify:roles": "node scripts/db/verify-roles.mjs",
+    "db:seed:catalog": "node scripts/db/seed-subscription-catalog.mjs",
     "prisma:validate": "prisma validate",
     "prisma:generate": "prisma generate",
     "prisma:migrate:dev": "prisma migrate dev",
@@ -44,6 +46,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^26.6.11",
     "@types/nodemailer": "^8.0.2",

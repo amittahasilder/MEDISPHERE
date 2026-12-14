@@ -188,6 +188,7 @@ const serverEnvSchema = z
     CLINICAL_AI_ENABLED: failClosedBooleanFlag,
     LIVE_MEDICAL_SERVICES_ENABLED: failClosedBooleanFlag,
     LIVE_PAYMENTS_ENABLED: failClosedBooleanFlag,
+    SANDBOX_PAYMENTS_ENABLED: failClosedBooleanFlag,
     BKASH_LIVE_ENABLED: failClosedBooleanFlag,
     SSLCOMMERZ_LIVE_ENABLED: failClosedBooleanFlag,
 
@@ -354,6 +355,25 @@ const serverEnvSchema = z
       }
     }
 
+    if (env.SANDBOX_PAYMENTS_ENABLED) {
+      if (env.NODE_ENV === "production" || env.APP_ENV === "production") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["SANDBOX_PAYMENTS_ENABLED"],
+          message:
+            "SANDBOX_PAYMENTS_ENABLED cannot be enabled in production environments",
+        });
+      }
+      if (env.LIVE_PAYMENTS_ENABLED) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["SANDBOX_PAYMENTS_ENABLED"],
+          message:
+            "SANDBOX_PAYMENTS_ENABLED cannot be enabled simultaneously with LIVE_PAYMENTS_ENABLED",
+        });
+      }
+    }
+
     if (env.LIVE_PAYMENTS_ENABLED) {
       if (!env.DATABASE_URL) {
         ctx.addIssue({
@@ -427,6 +447,7 @@ export function parseServerEnv(
     CLINICAL_AI_ENABLED: raw.CLINICAL_AI_ENABLED,
     LIVE_MEDICAL_SERVICES_ENABLED: raw.LIVE_MEDICAL_SERVICES_ENABLED,
     LIVE_PAYMENTS_ENABLED: raw.LIVE_PAYMENTS_ENABLED,
+    SANDBOX_PAYMENTS_ENABLED: raw.SANDBOX_PAYMENTS_ENABLED,
     BKASH_LIVE_ENABLED: raw.BKASH_LIVE_ENABLED,
     SSLCOMMERZ_LIVE_ENABLED: raw.SSLCOMMERZ_LIVE_ENABLED,
     BKASH_BASE_URL: raw.BKASH_BASE_URL,

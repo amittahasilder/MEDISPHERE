@@ -1,0 +1,460 @@
+// =============================================================================
+// MediSphere Modular Prisma 7 Schema — Enterprise Billing, Invoices,
+// Double-Entry BDT Paisa Financial Ledger & Sandbox Payment Lifecycle (STEP 06D)
+// (21_billing_ledger.prisma)
+// =============================================================================
+// Security & Accounting Invariants:
+// - Stores all financial amounts strictly as integer BDT minor units (`BigInt`).
+// - Preserves five separated accounting streams (`PLATFORM_SUBSCRIPTION`,
+//   `CONSULTATION_FEE`, `PLATFORM_COMMISSION`, `REFUND`, `PROVIDER_SETTLEMENT`).
+// - Simulated transactions are explicitly flagged (`environmentMode = SANDBOX`,
+//   `isSimulated = true`) and excluded from real revenue reporting.
+// - Never stores card numbers, CVVs, PINs, or merchant secrets.
+// - Finalized `POSTED` ledger journals & `ledger_entries` are immutable via
+//   PostgreSQL triggers and verified balanced via `DEFERRABLE` commit triggers.
+
+enum FinancialStream {
+  PLATFORM_SUBSCRIPTION
+  CONSULTATION_FEE
+  PLATFORM_COMMISSION
+  REFUND
+  PROVIDER_SETTLEMENT
+}
+
+enum InvoiceStatus {
+  DRAFT
+  OPEN
+  PAID
+  VOID
+  UNCOLLECTIBLE
+}
+
+enum InvoiceLineItemType {
+  SUBSCRIPTION_CHARGE
+  PRORATION_CREDIT
+  PRORATION_CHARGE
+  COUPON_DISCOUNT
+  CREDIT_NOTE_ADJUSTMENT
+}
+
+enum PaymentProviderCode {
+  MOCK_SANDBOX
+  BKASH
+  SSLCOMMERZ
+  ZERO_CHARGE_PROMO
+}
+
+enum PaymentEnvironmentMode {
+  SANDBOX
+  LIVE
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  CANCELED
+  EXPIRED
+}
+
+enum PaymentAttemptStatus {
+  INITIATED
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  CANCELED
+  EXPIRED
+}
+
+enum RefundStatus {
+  REQUESTED
+  APPROVED
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  REJECTED
+}
+
+enum LedgerAccountType {
+  ASSET
+  LIABILITY
+  REVENUE
+  CONTRA_REVENUE
+  EXPENSE
+}
+
+enum LedgerEntryDirection {
+  DEBIT
+  CREDIT
+}
+
+enum LedgerJournalStatus {
+  DRAFT
+  POSTED
+  REVERSED
+}
+
+model BillingCustomer {
+  id                  String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerType           SubscriptionOwnerType @map("owner_type")
+  ownerUserId         String?               @unique @map("owner_user_id") @db.Uuid
+  ownerOrganizationId String?               @unique @map("owner_organization_id") @db.Uuid
+  tenantId            String?               @map("tenant_id") @db.Uuid
+  legalName           String                @map("legal_name") @db.VarChar(200)
+  billingEmail        String                @map("billing_email") @db.VarChar(320)
+  billingPhone        String?               @map("billing_phone") @db.VarChar(40)
+  billingAddress      String?               @map("billing_address") @db.VarChar(400)
+  countryCode         String                @default("BD") @map("country_code") @db.Char(2)
+  currency            String                @default("BDT") @db.Char(3)
+  taxPlaceholderNote  String?               @map("tax_placeholder_note") @db.VarChar(240)
+  createdByUserId     String                @map("created_by_user_id") @db.Uuid
+  createdAt           DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  ownerUser           User?                @relation("UserBillingCustomer", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  ownerOrganization   Organization?        @relation("OrgBillingCustomer", fields: [ownerOrganizationId], references: [id], onDelete: Restrict)
+  invoices            Invoice[]
+  paymentTransactions PaymentTransaction[]
+
+  @@index([tenantId], map: "billing_customers_tenant_idx")
+  @@map("billing_customers")
+}
+
+/// Immutable (once finalized out of DRAFT) server-computed billing invoice.
+model Invoice {
+  id                      String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  invoiceNumber           String                 @unique @map("invoice_number") @db.VarChar(64)
+  billingCustomerId       String                 @map("billing_customer_id") @db.Uuid
+  ownerType               SubscriptionOwnerType  @map("owner_type")
+  ownerUserId             String?                @map("owner_user_id") @db.Uuid
+  ownerOrganizationId     String?                @map("owner_organization_id") @db.Uuid
+  tenantId                String?                @map("tenant_id") @db.Uuid
+  subscriptionId          String?                @map("subscription_id") @db.Uuid
+  planPriceId             String?                @map("plan_price_id") @db.Uuid
+  stream                  FinancialStream
+  status                  InvoiceStatus
+  environmentMode         PaymentEnvironmentMode @default(SANDBOX) @map("environment_mode")
+  isSimulated             Boolean                @default(true) @map("is_simulated")
+  currency                String                 @default("BDT") @db.Char(3)
+  subtotalMinor           BigInt                 @map("subtotal_minor")
+  discountTotalMinor      BigInt                 @default(0) @map("discount_total_minor")
+  prorationNetMinor       BigInt                 @default(0) @map("proration_net_minor")
+  creditAdjustmentMinor   BigInt                 @default(0) @map("credit_adjustment_minor")
+  totalPayableMinor       BigInt                 @map("total_payable_minor")
+  amountPaidMinor         BigInt                 @default(0) @map("amount_paid_minor")
+  amountRefundedMinor     BigInt                 @default(0) @map("amount_refunded_minor")
+  periodStart             DateTime?              @map("period_start") @db.Timestamptz(6)
+  periodEnd               DateTime?              @map("period_end") @db.Timestamptz(6)
+  issuedAt                DateTime?              @map("issued_at") @db.Timestamptz(6)
+  dueAt                   DateTime?              @map("due_at") @db.Timestamptz(6)
+  paidAt                  DateTime?              @map("paid_at") @db.Timestamptz(6)
+  voidedAt                DateTime?              @map("voided_at") @db.Timestamptz(6)
+  snapshotCustomerName    String                 @map("snapshot_customer_name") @db.VarChar(200)
+  snapshotCustomerEmail   String                 @map("snapshot_customer_email") @db.VarChar(320)
+  snapshotPlanCode        String?                @map("snapshot_plan_code") @db.VarChar(60)
+  snapshotPlanDisplayName String?                @map("snapshot_plan_display_name") @db.VarChar(120)
+  snapshotUnitAmountMinor BigInt?                @map("snapshot_unit_amount_minor")
+  customAgreementRef      String?                @map("custom_agreement_ref") @db.VarChar(120)
+  notes                   String?                @db.VarChar(500)
+  createdByUserId         String                 @map("created_by_user_id") @db.Uuid
+  createdAt               DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  billingCustomer BillingCustomer     @relation(fields: [billingCustomerId], references: [id], onDelete: Restrict)
+  ownerUser       User?               @relation("UserInvoices", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  ownerOrganization Organization?     @relation("OrgInvoices", fields: [ownerOrganizationId], references: [id], onDelete: Restrict)
+  subscription    Subscription?       @relation("SubscriptionInvoices", fields: [subscriptionId], references: [id], onDelete: Restrict)
+  planPrice       PlanPrice?          @relation("InvoicePlanPrice", fields: [planPriceId], references: [id], onDelete: Restrict)
+  lineItems       InvoiceLineItem[]
+  adjustments     InvoiceAdjustment[]
+  payments        PaymentTransaction[]
+  refunds         Refund[]
+
+  @@index([ownerUserId, status, createdAt], map: "invoices_user_status_created_idx")
+  @@index([ownerOrganizationId, status, createdAt], map: "invoices_org_status_created_idx")
+  @@index([subscriptionId, createdAt], map: "invoices_subscription_idx")
+  @@index([tenantId], map: "invoices_tenant_idx")
+  @@index([environmentMode, isSimulated, status], map: "invoices_env_sim_status_idx")
+  @@map("invoices")
+}
+
+model InvoiceLineItem {
+  id                 String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  invoiceId          String              @map("invoice_id") @db.Uuid
+  lineNumber         Int                 @map("line_number")
+  itemType           InvoiceLineItemType @map("item_type")
+  description        String              @db.VarChar(300)
+  quantity           Int                 @default(1)
+  unitAmountMinor    BigInt              @map("unit_amount_minor")
+  netAmountMinor     BigInt              @map("net_amount_minor")
+  currency           String              @default("BDT") @db.Char(3)
+  planPriceId        String?             @map("plan_price_id") @db.Uuid
+  couponRedemptionId String?             @map("coupon_redemption_id") @db.Uuid
+  periodStart        DateTime?           @map("period_start") @db.Timestamptz(6)
+  periodEnd          DateTime?           @map("period_end") @db.Timestamptz(6)
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  invoice   Invoice    @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  planPrice PlanPrice? @relation("LineItemPlanPrice", fields: [planPriceId], references: [id], onDelete: Restrict)
+
+  @@unique([invoiceId, lineNumber], map: "invoice_line_items_invoice_line_unique")
+  @@map("invoice_line_items")
+}
+
+/// Append-only post-issuance credit notes / adjustment records for finalized invoices.
+model InvoiceAdjustment {
+  id                  String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  invoiceId           String                 @map("invoice_id") @db.Uuid
+  adjustmentNumber    String                 @unique @map("adjustment_number") @db.VarChar(64)
+  ownerType           SubscriptionOwnerType  @map("owner_type")
+  ownerUserId         String?                @map("owner_user_id") @db.Uuid
+  ownerOrganizationId String?                @map("owner_organization_id") @db.Uuid
+  tenantId            String?                @map("tenant_id") @db.Uuid
+  environmentMode     PaymentEnvironmentMode @default(SANDBOX) @map("environment_mode")
+  isSimulated         Boolean                @default(true) @map("is_simulated")
+  currency            String                 @default("BDT") @db.Char(3)
+  amountMinor         BigInt                 @map("amount_minor")
+  reason              String                 @db.VarChar(500)
+  createdByUserId     String                 @map("created_by_user_id") @db.Uuid
+  createdAt           DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@index([invoiceId], map: "invoice_adjustments_invoice_idx")
+  @@index([tenantId], map: "invoice_adjustments_tenant_idx")
+  @@map("invoice_adjustments")
+}
+
+model PaymentTransaction {
+  id                     String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  invoiceId              String                 @map("invoice_id") @db.Uuid
+  billingCustomerId      String                 @map("billing_customer_id") @db.Uuid
+  subscriptionId         String?                @map("subscription_id") @db.Uuid
+  ownerType              SubscriptionOwnerType  @map("owner_type")
+  ownerUserId            String?                @map("owner_user_id") @db.Uuid
+  ownerOrganizationId    String?                @map("owner_organization_id") @db.Uuid
+  tenantId               String?                @map("tenant_id") @db.Uuid
+  provider               PaymentProviderCode
+  environmentMode        PaymentEnvironmentMode @default(SANDBOX) @map("environment_mode")
+  isSimulated            Boolean                @default(true) @map("is_simulated")
+  status                 PaymentStatus
+  currency               String                 @default("BDT") @db.Char(3)
+  expectedAmountMinor    BigInt                 @map("expected_amount_minor")
+  settledAmountMinor     BigInt                 @default(0) @map("settled_amount_minor")
+  refundedAmountMinor    BigInt                 @default(0) @map("refunded_amount_minor")
+  providerSessionId      String?                @unique @map("provider_session_id") @db.VarChar(128)
+  providerTransactionRef String?                @unique @map("provider_transaction_ref") @db.VarChar(128)
+  checkoutExpiresAt      DateTime               @map("checkout_expires_at") @db.Timestamptz(6)
+  settledAt              DateTime?              @map("settled_at") @db.Timestamptz(6)
+  failedAt               DateTime?              @map("failed_at") @db.Timestamptz(6)
+  failureCode            String?                @map("failure_code") @db.VarChar(80)
+  failureReason          String?                @map("failure_reason") @db.VarChar(400)
+  idempotencyKey         String?                @unique @map("idempotency_key") @db.VarChar(128)
+  payloadHash            String                 @map("payload_hash") @db.VarChar(64)
+  actorUserId            String                 @map("actor_user_id") @db.Uuid
+  requestId              String                 @map("request_id") @db.VarChar(128)
+  createdAt              DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  invoice         Invoice              @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  billingCustomer BillingCustomer      @relation(fields: [billingCustomerId], references: [id], onDelete: Restrict)
+  subscription    Subscription?        @relation("SubscriptionPaymentTransactions", fields: [subscriptionId], references: [id], onDelete: Restrict)
+  ownerUser       User?                @relation("UserPaymentTransactions", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  ownerOrganization Organization?      @relation("OrgPaymentTransactions", fields: [ownerOrganizationId], references: [id], onDelete: Restrict)
+  attempts        PaymentAttempt[]
+  events          PaymentEventRecord[]
+  refunds         Refund[]
+
+  @@index([invoiceId, status], map: "payment_transactions_invoice_status_idx")
+  @@index([ownerUserId, status], map: "payment_transactions_user_status_idx")
+  @@index([ownerOrganizationId, status], map: "payment_transactions_org_status_idx")
+  @@index([tenantId], map: "payment_transactions_tenant_idx")
+  @@map("payment_transactions")
+}
+
+model PaymentAttempt {
+  id                   String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  paymentTransactionId String                 @map("payment_transaction_id") @db.Uuid
+  attemptNumber        Int                    @map("attempt_number")
+  provider             PaymentProviderCode
+  environmentMode      PaymentEnvironmentMode @default(SANDBOX) @map("environment_mode")
+  isSimulated          Boolean                @default(true) @map("is_simulated")
+  status               PaymentAttemptStatus
+  attemptedAmountMinor BigInt                 @map("attempted_amount_minor")
+  currency             String                 @default("BDT") @db.Char(3)
+  providerReference    String?                @map("provider_reference") @db.VarChar(128)
+  errorCode            String?                @map("error_code") @db.VarChar(80)
+  errorMessage         String?                @map("error_message") @db.VarChar(400)
+  requestId            String                 @map("request_id") @db.VarChar(128)
+  occurredAt           DateTime               @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  paymentTransaction PaymentTransaction @relation(fields: [paymentTransactionId], references: [id], onDelete: Restrict)
+
+  @@unique([paymentTransactionId, attemptNumber], map: "payment_attempts_tx_attempt_unique")
+  @@map("payment_attempts")
+}
+
+/// Append-only payment confirmation & settlement event records.
+model PaymentEventRecord {
+  id                   String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  paymentTransactionId String                 @map("payment_transaction_id") @db.Uuid
+  provider             PaymentProviderCode
+  environmentMode      PaymentEnvironmentMode @default(SANDBOX) @map("environment_mode")
+  isSimulated          Boolean                @default(true) @map("is_simulated")
+  eventType            String                 @map("event_type") @db.VarChar(80)
+  providerEventRef     String?                @unique @map("provider_event_ref") @db.VarChar(128)
+  statusBefore         PaymentStatus?         @map("status_before")
+  statusAfter          PaymentStatus          @map("status_after")
+  amountMinor          BigInt                 @map("amount_minor")
+  currency             String                 @default("BDT") @db.Char(3)
+  metadata             Json?
+  actorUserId          String                 @map("actor_user_id") @db.Uuid
+  requestId            String                 @map("request_id") @db.VarChar(128)
+  occurredAt           DateTime               @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  paymentTransaction PaymentTransaction @relation(fields: [paymentTransactionId], references: [id], onDelete: Restrict)
+
+  @@index([paymentTransactionId, occurredAt], map: "payment_event_records_tx_occurred_idx")
+  @@map("payment_event_records")
+}
+
+model Refund {
+  id                   String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  refundNumber         String                 @unique @map("refund_number") @db.VarChar(64)
+  paymentTransactionId String                 @map("payment_transaction_id") @db.Uuid
+  invoiceId            String                 @map("invoice_id") @db.Uuid
+  ownerType            SubscriptionOwnerType  @map("owner_type")
+  ownerUserId          String?                @map("owner_user_id") @db.Uuid
+  ownerOrganizationId  String?                @map("owner_organization_id") @db.Uuid
+  tenantId             String?                @map("tenant_id") @db.Uuid
+  provider             PaymentProviderCode
+  environmentMode      PaymentEnvironmentMode @default(SANDBOX) @map("environment_mode")
+  isSimulated          Boolean                @default(true) @map("is_simulated")
+  currency             String                 @default("BDT") @db.Char(3)
+  amountMinor          BigInt                 @map("amount_minor")
+  isFullRefund         Boolean                @map("is_full_refund")
+  status               RefundStatus
+  reason               String                 @db.VarChar(500)
+  rejectionReason      String?                @map("rejection_reason") @db.VarChar(500)
+  providerRefundRef    String?                @unique @map("provider_refund_ref") @db.VarChar(128)
+  requestedByUserId    String                 @map("requested_by_user_id") @db.Uuid
+  approvedByUserId     String?                @map("approved_by_user_id") @db.Uuid
+  idempotencyKey       String?                @unique @map("idempotency_key") @db.VarChar(128)
+  payloadHash          String                 @map("payload_hash") @db.VarChar(64)
+  requestId            String                 @map("request_id") @db.VarChar(128)
+  approvedAt           DateTime?              @map("approved_at") @db.Timestamptz(6)
+  settledAt            DateTime?              @map("settled_at") @db.Timestamptz(6)
+  rejectedAt           DateTime?              @map("rejected_at") @db.Timestamptz(6)
+  createdAt            DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  paymentTransaction PaymentTransaction @relation(fields: [paymentTransactionId], references: [id], onDelete: Restrict)
+  invoice            Invoice            @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  ownerUser          User?              @relation("UserRefunds", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  ownerOrganization  Organization?      @relation("OrgRefunds", fields: [ownerOrganizationId], references: [id], onDelete: Restrict)
+
+  @@index([paymentTransactionId, status], map: "refunds_tx_status_idx")
+  @@index([invoiceId, status], map: "refunds_invoice_status_idx")
+  @@index([tenantId], map: "refunds_tenant_idx")
+  @@map("refunds")
+}
+
+model LedgerAccount {
+  id            String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code          String            @unique @db.VarChar(80)
+  name          String            @db.VarChar(160)
+  accountType   LedgerAccountType @map("account_type")
+  defaultStream FinancialStream   @map("default_stream")
+  currency      String            @default("BDT") @db.Char(3)
+  isActive      Boolean           @default(true) @map("is_active")
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  entries LedgerEntry[]
+
+  @@map("ledger_accounts")
+}
+
+/// Double-entry journal header. Enforced balanced (`SUM(DEBIT) = SUM(CREDIT)`) on
+/// PostgreSQL commit via DEFERRABLE INITIALLY DEFERRED trigger; immutable once POSTED.
+model LedgerJournal {
+  id                  String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  journalNumber       String                 @unique @map("journal_number") @db.VarChar(64)
+  stream              FinancialStream
+  status              LedgerJournalStatus
+  environmentMode     PaymentEnvironmentMode @default(SANDBOX) @map("environment_mode")
+  isSimulated         Boolean                @default(true) @map("is_simulated")
+  ownerType           SubscriptionOwnerType  @map("owner_type")
+  ownerUserId         String?                @map("owner_user_id") @db.Uuid
+  ownerOrganizationId String?                @map("owner_organization_id") @db.Uuid
+  tenantId            String?                @map("tenant_id") @db.Uuid
+  currency            String                 @default("BDT") @db.Char(3)
+  sourceType          String                 @map("source_type") @db.VarChar(60)
+  sourceId            String                 @map("source_id") @db.Uuid
+  financialEventKey   String                 @unique @map("financial_event_key") @db.VarChar(160)
+  reversesJournalId   String?                @unique @map("reverses_journal_id") @db.Uuid
+  description         String                 @db.VarChar(400)
+  postedByUserId      String                 @map("posted_by_user_id") @db.Uuid
+  postedAt            DateTime?              @map("posted_at") @db.Timestamptz(6)
+  requestId           String                 @map("request_id") @db.VarChar(128)
+  createdAt           DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  reversesJournal LedgerJournal?  @relation("JournalReversal", fields: [reversesJournalId], references: [id], onDelete: Restrict)
+  reversedBy      LedgerJournal?  @relation("JournalReversal")
+  entries         LedgerEntry[]
+
+  @@index([stream, environmentMode, isSimulated], map: "ledger_journals_stream_env_idx")
+  @@index([sourceType, sourceId], map: "ledger_journals_source_idx")
+  @@index([tenantId], map: "ledger_journals_tenant_idx")
+  @@map("ledger_journals")
+}
+
+/// Immutable double-entry ledger line (`amount_minor > 0`).
+model LedgerEntry {
+  id                  String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  journalId           String                 @map("journal_id") @db.Uuid
+  accountId           String                 @map("account_id") @db.Uuid
+  lineNumber          Int                    @map("line_number")
+  direction           LedgerEntryDirection
+  amountMinor         BigInt                 @map("amount_minor")
+  currency            String                 @default("BDT") @db.Char(3)
+  stream              FinancialStream
+  environmentMode     PaymentEnvironmentMode @default(SANDBOX) @map("environment_mode")
+  isSimulated         Boolean                @default(true) @map("is_simulated")
+  ownerType           SubscriptionOwnerType  @map("owner_type")
+  ownerUserId         String?                @map("owner_user_id") @db.Uuid
+  ownerOrganizationId String?                @map("owner_organization_id") @db.Uuid
+  tenantId            String?                @map("tenant_id") @db.Uuid
+  memo                String?                @db.VarChar(300)
+  createdAt           DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  journal LedgerJournal @relation(fields: [journalId], references: [id], onDelete: Restrict)
+  account LedgerAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@unique([journalId, lineNumber], map: "ledger_entries_journal_line_unique")
+  @@index([accountId, createdAt], map: "ledger_entries_account_created_idx")
+  @@index([tenantId], map: "ledger_entries_tenant_idx")
+  @@map("ledger_entries")
+}
+
+/// Persistent billing idempotency registry preventing replay & payload-mismatch conflicts.
+model BillingIdempotencyRecord {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  scope            String   @db.VarChar(60)
+  ownerKey         String   @map("owner_key") @db.VarChar(120)
+  idempotencyKey   String   @map("idempotency_key") @db.VarChar(128)
+  tenantId         String?  @map("tenant_id") @db.Uuid
+  payloadHash      String   @map("payload_hash") @db.VarChar(64)
+  responseStatus   String   @map("response_status") @db.VarChar(40)
+  resourceType     String?  @map("resource_type") @db.VarChar(60)
+  resourceId       String?  @map("resource_id") @db.Uuid
+  responseSnapshot Json?    @map("response_snapshot")
+  expiresAt        DateTime @map("expires_at") @db.Timestamptz(6)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([scope, ownerKey, idempotencyKey], map: "idempotency_keys_scope_owner_key_unique")
+  @@index([expiresAt], map: "idempotency_keys_expires_idx")
+  @@map("idempotency_keys")
+}

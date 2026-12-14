@@ -169,6 +169,16 @@ export function isSerializationConflictError(error: unknown): boolean {
   return false;
 }
 
+export function isUniqueConstraintError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const err = error as { code?: unknown; message?: unknown };
+  if (err.code === "P2002") return true;
+  if (typeof err.message === "string" && err.message.includes("23505")) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Normalizes any thrown value into a safe HTTP status and sanitized JSON envelope.
  * Unknown/unexpected errors never expose stack traces, credentials, or internal details.

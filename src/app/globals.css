@@ -6,7 +6,9 @@
   --ms-border: #e2e8f0;
   --ms-ink: #0f172a;
   --ms-muted: #475569;
-  --ms-accent: #0f766e;
+  --ms-accent: #0d9488;
+  --ms-clinical-blue: #2563eb;
+  --ms-wellness-green: #10b981;
 }
 
 body {

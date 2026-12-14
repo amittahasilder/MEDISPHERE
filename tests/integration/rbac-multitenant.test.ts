@@ -39,6 +39,11 @@ import {
   PUT as putOrgSettingsRoute,
 } from "@/app/api/organization/settings/route";
 import { resetAuthCacheForTests } from "@/modules/auth";
+import {
+  seedSubscriptionCatalog,
+  startTrialSubscription,
+} from "@/modules/subscriptions";
+import { resolveAuthenticatedActor } from "@/platform/authz/server";
 import { resetServerEnvCacheForTests } from "@/platform/config/env";
 import {
   createManagedPrismaClient,
@@ -633,6 +638,27 @@ describe("STEP 05 Enterprise RBAC, ReBAC & Multi-Tenant Organization Security Su
       ),
     );
     expect(switchA.status).toBe(200);
+
+    // Seed catalog and activate ENTERPRISE_BUSINESS trial for Org A so STEP 06C
+    // persistent capacity enforcement allows multi-branch & staff invitations
+    await seedSubscriptionCatalog({
+      prisma: getPrismaClient(),
+      requestId: `seed-rbac-${RUN_ID}`,
+    });
+    const ownerAActor = await resolveAuthenticatedActor(
+      new Headers({ cookie: orgOwnerACookies }),
+    );
+    await startTrialSubscription({
+      actor: ownerAActor!,
+      input: {
+        category: "ENTERPRISE",
+        organizationId: orgAId,
+        planCode: "ENTERPRISE_BUSINESS",
+        billingInterval: "MONTHLY",
+      },
+      requestId: `rbac-ent-trial-${RUN_ID}`,
+      prisma: getPrismaClient(),
+    });
 
     const switchB = await switchWorkspaceRoute(
       makeReq(

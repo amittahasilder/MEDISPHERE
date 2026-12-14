@@ -44,22 +44,12 @@ const selfInvitationLookupContextSchema = z.object({
   requestId: z.string().trim().min(1).max(128),
 });
 
-/**
- * Server-derived authenticated actor & tenant execution context for PostgreSQL RLS.
- *
- * SECURITY & TRUST BOUNDARY NOTICE (STEP 03 + STEP 05):
- * 1. PostgreSQL session GUCs (`app.actor_user_id`, `app.organization_id`,
- *    `app.actor_scope`, `app.actor_email`, `app.request_id`) are NOT independently
- *    authenticated identity claims. They MUST ONLY be populated by trusted server-side
- *    authorization services AFTER live PostgreSQL session verification and membership checks.
- * 2. Every helper sets `is_local = true` (`set_config(..., true)`) so GUCs automatically
- *    clear on transaction COMMIT or ROLLBACK, preventing cross-request leakage over pooled
- *    connections.
- * 3. Runtime database roles (`medisphere_dev_app`, `medisphere_test_app`) enforce
- *    `NOBYPASSRLS`, and organization-scoped tables enforce `ENABLE` + `FORCE ROW LEVEL SECURITY`.
- * 4. Organization RLS establishes multi-tenant isolation, NOT complete clinical patient
- *    record access control (deferred to STEP 07 & STEP 10 care/consent workflows).
- */
+const userAccountContextSchema = z.object({
+  actorUserId: z.string().uuid("actorUserId must be a valid UUID"),
+  actorScope: z.enum(["PATIENT", "DOCTOR"]),
+  requestId: z.string().trim().min(1).max(128),
+});
+
 export interface TenantExecutionContext {
   readonly actorUserId: UserId | string;
   readonly organizationId: OrganizationId | string;
@@ -84,6 +74,12 @@ export interface SelfInvitationLookupContext {
   readonly requestId: string;
 }
 
+export interface UserAccountExecutionContext {
+  readonly actorUserId: UserId | string;
+  readonly actorScope: "PATIENT" | "DOCTOR";
+  readonly requestId: string;
+}
+
 export interface TenantTransactionOptions {
   readonly maxWaitMs?: number;
   readonly timeoutMs?: number;
@@ -92,10 +88,6 @@ export interface TenantTransactionOptions {
 
 export type TenantTransactionClient = Prisma.TransactionClient;
 
-/**
- * Validates server-derived tenant actor context before opening any DB transaction.
- * Fails closed with `AuthorizationError` when actor, tenant, scope, or requestId is invalid.
- */
 export function validateTenantExecutionContext(
   context: unknown,
 ): Readonly<z.infer<typeof tenantTransactionContextSchema>> {
@@ -108,10 +100,6 @@ export function validateTenantExecutionContext(
   return Object.freeze(parsed.data);
 }
 
-/**
- * Executes a Prisma interactive transaction with strictly parameterized,
- * transaction-local (`is_local = true`) PostgreSQL session GUCs via `set_config()`.
- */
 export async function withTenantTransaction<T>(
   prisma: PrismaClient,
   context: TenantExecutionContext,
@@ -143,12 +131,6 @@ export async function withTenantTransaction<T>(
   );
 }
 
-/**
- * Executes a non-tenant platform/system compliance or audit transaction with
- * explicitly cleared organization context (`app.organization_id = ""`).
- * Must ONLY be invoked after explicit platform permission + MFA verification
- * or by internal server-only auth/audit subsystems.
- */
 export async function withPlatformSystemTransaction<T>(
   prisma: PrismaClient,
   context: PlatformSystemExecutionContext,
@@ -187,12 +169,6 @@ export async function withPlatformSystemTransaction<T>(
   );
 }
 
-/**
- * Narrowly scoped membership-resolution transaction (`app.actor_scope = 'SELF_MEMBERSHIP_LOOKUP'`).
- * Allows an authenticated user to read ONLY their own `organization_members` rows
- * and metadata of organizations/branches they belong to, WITHOUT `BYPASSRLS` or
- * trusting any unverified client-supplied tenant ID.
- */
 export async function withSelfMembershipLookupTransaction<T>(
   prisma: PrismaClient,
   context: SelfMembershipLookupContext,
@@ -231,12 +207,6 @@ export async function withSelfMembershipLookupTransaction<T>(
   );
 }
 
-/**
- * Narrowly scoped self-invitation resolution transaction (`app.actor_scope = 'SELF_INVITATION_LOOKUP'`).
- * Allows an email-verified authenticated user to read, accept, or reject ONLY invitations
- * addressed to their own verified email (`lower(email) = lower(app.actor_email)`),
- * without `BYPASSRLS` or cross-tenant exposure.
- */
 export async function withSelfInvitationLookupTransaction<T>(
   prisma: PrismaClient,
   context: SelfInvitationLookupContext,
@@ -260,6 +230,44 @@ export async function withSelfInvitationLookupTransaction<T>(
           set_config(${POSTGRES_RLS_SESSION_KEYS.organizationId}, '', true),
           set_config(${POSTGRES_RLS_SESSION_KEYS.actorScope}, 'SELF_INVITATION_LOOKUP', true),
           set_config(${POSTGRES_RLS_SESSION_KEYS.actorEmail}, ${validated.actorEmail.toLowerCase()}, true),
+          set_config(${POSTGRES_RLS_SESSION_KEYS.requestId}, ${validated.requestId}, true)
+      `;
+
+      return callback(tx);
+    },
+    {
+      maxWait: options.maxWaitMs ?? 5_000,
+      timeout: options.timeoutMs ?? 10_000,
+      ...(options.isolationLevel !== undefined
+        ? { isolationLevel: options.isolationLevel }
+        : {}),
+    },
+  );
+}
+
+export async function withUserAccountTransaction<T>(
+  prisma: PrismaClient,
+  context: UserAccountExecutionContext,
+  callback: (tx: TenantTransactionClient) => Promise<T>,
+  options: TenantTransactionOptions = {},
+): Promise<T> {
+  const parsed = userAccountContextSchema.safeParse(context);
+  if (!parsed.success) {
+    throw new AuthorizationError(
+      "Missing or invalid authenticated user execution context.",
+    );
+  }
+
+  const validated = parsed.data;
+
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`
+        SELECT
+          set_config(${POSTGRES_RLS_SESSION_KEYS.actorUserId}, ${validated.actorUserId}, true),
+          set_config(${POSTGRES_RLS_SESSION_KEYS.organizationId}, '', true),
+          set_config(${POSTGRES_RLS_SESSION_KEYS.actorScope}, ${validated.actorScope}, true),
+          set_config(${POSTGRES_RLS_SESSION_KEYS.actorEmail}, '', true),
           set_config(${POSTGRES_RLS_SESSION_KEYS.requestId}, ${validated.requestId}, true)
       `;
 

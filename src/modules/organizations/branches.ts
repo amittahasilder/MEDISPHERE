@@ -1,16 +1,19 @@
 import "server-only";
-import type { PrismaClient } from "@/generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import { writeSecurityAuditInTransaction } from "@/modules/auth";
-import {
-  ORGANIZATION_PERMISSIONS,
-  defaultEntitlementEvaluator,
-} from "@/platform/authz";
+import { evaluateBranchCapacityInTx } from "@/modules/subscriptions";
+import { ORGANIZATION_PERMISSIONS } from "@/platform/authz";
 import {
   withVerifiedOrganizationTransaction,
   type VerifiedAuthActor,
 } from "@/platform/authz/server";
 import { getPrismaClient } from "@/platform/db/prisma";
-import { ConflictError, NotFoundError, ValidationError } from "@/platform/errors";
+import {
+  ConflictError,
+  NotFoundError,
+  ValidationError,
+  isSerializationConflictError,
+} from "@/platform/errors";
 import { createBranchSchema, updateBranchSchema } from "./validation";
 
 export async function listOrganizationBranches(params: {
@@ -67,82 +70,102 @@ export async function createOrganizationBranch(params: {
 
   const prisma = params.prisma ?? getPrismaClient();
 
-  return withVerifiedOrganizationTransaction(
-    params.actor,
-    ORGANIZATION_PERMISSIONS.ORG_BRANCHES_MANAGE,
-    {
-      ...(params.organizationId !== undefined
-        ? { organizationId: params.organizationId }
-        : {}),
-      requestId: params.requestId,
-      prisma,
-    },
-    async (tx, orgContext) => {
-      const existing = await tx.organizationBranch.findUnique({
-        where: {
-          organizationId_code: {
-            organizationId: orgContext.organizationId,
-            code: parsed.data.code,
+  try {
+    return await withVerifiedOrganizationTransaction(
+      params.actor,
+      ORGANIZATION_PERMISSIONS.ORG_BRANCHES_MANAGE,
+      {
+        ...(params.organizationId !== undefined
+          ? { organizationId: params.organizationId }
+          : {}),
+        requestId: params.requestId,
+        prisma,
+        transactionOptions: {
+          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+        },
+      },
+      async (tx, orgContext) => {
+        // Lock organization row to serialize concurrent branch additions against plan caps
+        await tx.$queryRaw`
+          SELECT id FROM public.organizations WHERE id = ${orgContext.organizationId}::uuid FOR UPDATE
+        `;
+
+        const existing = await tx.organizationBranch.findUnique({
+          where: {
+            organizationId_code: {
+              organizationId: orgContext.organizationId,
+              code: parsed.data.code,
+            },
           },
-        },
-      });
-      if (existing) {
-        throw new ConflictError(
-          `Branch code "${parsed.data.code}" already exists in this organization.`,
-        );
-      }
+        });
+        if (existing) {
+          throw new ConflictError(
+            `Branch code "${parsed.data.code}" already exists in this organization.`,
+          );
+        }
 
-      const activeBranchCount = await tx.organizationBranch.count({
-        where: {
-          organizationId: orgContext.organizationId,
-          isActive: true,
-        },
-      });
+        const activeBranchCount = await tx.organizationBranch.count({
+          where: {
+            organizationId: orgContext.organizationId,
+            isActive: true,
+          },
+        });
 
-      const capacity = await defaultEntitlementEvaluator.evaluateBranchCapacity(
-        orgContext.organizationId,
-        activeBranchCount,
-      );
-      if (!capacity.allowed) {
-        throw new ConflictError(capacity.reason);
-      }
-
-      const branch = await tx.organizationBranch.create({
-        data: {
+        const capacity = await evaluateBranchCapacityInTx(tx, {
           organizationId: orgContext.organizationId,
           tenantId: orgContext.tenantId,
-          code: parsed.data.code,
-          name: parsed.data.name,
-          address: parsed.data.address ?? null,
-          phone: parsed.data.phone ?? null,
-          isPrimary: false,
-          isActive: true,
-        },
-      });
+          currentActiveBranches: activeBranchCount,
+          actorUserId: params.actor.userId,
+          requestId: params.requestId,
+        });
+        if (!capacity.allowed) {
+          throw new ConflictError(capacity.reason);
+        }
 
-      await writeSecurityAuditInTransaction(tx, {
-        eventType: "ORG_BRANCH_CREATED",
-        category: "ADMINISTRATION",
-        severity: "INFO",
-        userId: params.actor.userId,
-        tenantId: orgContext.tenantId,
-        targetType: "organization_branch",
-        targetId: branch.id,
-        actorScope: "ORGANIZATION_MEMBER",
-        requestId: params.requestId,
-        ...(params.clientIp !== undefined ? { clientIp: params.clientIp } : {}),
-        ...(params.userAgent !== undefined
-          ? { userAgent: params.userAgent }
-          : {}),
-        metadata: {
-          code: branch.code,
-          organizationId: orgContext.organizationId,
-        },
-      });
+        const branch = await tx.organizationBranch.create({
+          data: {
+            organizationId: orgContext.organizationId,
+            tenantId: orgContext.tenantId,
+            code: parsed.data.code,
+            name: parsed.data.name,
+            address: parsed.data.address ?? null,
+            phone: parsed.data.phone ?? null,
+            isPrimary: false,
+            isActive: true,
+          },
+        });
 
-      return branch;
-    },
-  );
+        await writeSecurityAuditInTransaction(tx, {
+          eventType: "ORG_BRANCH_CREATED",
+          category: "ADMINISTRATION",
+          severity: "INFO",
+          userId: params.actor.userId,
+          tenantId: orgContext.tenantId,
+          targetType: "organization_branch",
+          targetId: branch.id,
+          actorScope: "ORGANIZATION_MEMBER",
+          requestId: params.requestId,
+          ...(params.clientIp !== undefined ? { clientIp: params.clientIp } : {}),
+          ...(params.userAgent !== undefined
+            ? { userAgent: params.userAgent }
+            : {}),
+          metadata: {
+            code: branch.code,
+            organizationId: orgContext.organizationId,
+          },
+        });
+
+        return branch;
+      },
+    );
+  } catch (error) {
+    if (isSerializationConflictError(error)) {
+      throw new ConflictError(
+        "Concurrent branch creation conflict; please retry.",
+      );
+    }
+    throw error;
+  }
 }
 
 export async function updateOrganizationBranch(params: {

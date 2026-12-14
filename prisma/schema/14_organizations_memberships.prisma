@@ -88,6 +88,15 @@ model Organization {
   invitations        OrganizationInvitation[]
   settings           OrganizationSetting[]
   verificationEvents OrganizationVerificationEvent[]
+  subscriptions        Subscription[]                    @relation("OrgOwnedSubscriptions")
+  entitlementOverrides SubscriptionEntitlementOverride[] @relation("OrgEntitlementOverrides")
+  usageMeters          UsageMeter[]                      @relation("OrgUsageMeters")
+  usageRecords         UsageRecord[]                     @relation("OrgUsageRecords")
+  couponRedemptions    CouponRedemption[]                @relation("OrgCouponRedemptions")
+  billingCustomer      BillingCustomer?                  @relation("OrgBillingCustomer")
+  invoices             Invoice[]                         @relation("OrgInvoices")
+  paymentTransactions  PaymentTransaction[]              @relation("OrgPaymentTransactions")
+  refunds              Refund[]                          @relation("OrgRefunds")
 
   @@index([status], map: "organizations_status_idx")
   @@index([type], map: "organizations_type_idx")

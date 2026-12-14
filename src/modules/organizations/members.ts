@@ -1,6 +1,7 @@
 import "server-only";
 import { Prisma, type PrismaClient } from "@/generated/prisma/client";
 import { writeSecurityAuditInTransaction } from "@/modules/auth";
+import { evaluateStaffSeatCapacityInTx } from "@/modules/subscriptions";
 import {
   ORGANIZATION_PERMISSIONS,
   canAssignOrganizationRole,
@@ -198,6 +199,29 @@ export async function updateOrganizationMember(params: {
       }
 
       const now = new Date();
+      if (target.status === "REMOVED" && data.status === "ACTIVE") {
+        await tx.$queryRaw`
+          SELECT id FROM public.organizations WHERE id = ${orgContext.organizationId}::uuid FOR UPDATE
+        `;
+        const activeMembersCount = await tx.organizationMember.count({
+          where: {
+            organizationId: orgContext.organizationId,
+            status: { in: ["ACTIVE", "SUSPENDED"] },
+          },
+        });
+        const seatCheck = await evaluateStaffSeatCapacityInTx(tx, {
+          organizationId: orgContext.organizationId,
+          tenantId: orgContext.tenantId,
+          currentOccupiedSeats: activeMembersCount,
+          actorUserId: params.actor.userId,
+          requestId: params.requestId,
+          now,
+        });
+        if (!seatCheck.allowed) {
+          throw new ConflictError(seatCheck.reason);
+        }
+      }
+
       const updated = await tx.organizationMember.update({
         where: { id: target.id },
         data: {

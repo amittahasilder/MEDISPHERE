@@ -55,6 +55,15 @@ model User {
   acceptedOrganizationInvites    OrganizationInvitation[]        @relation("OrgInvitationAcceptor")
   doctorVerificationReviews      DoctorVerificationEvent[]
   orgVerificationReviews         OrganizationVerificationEvent[]
+  ownedSubscriptions             Subscription[]                  @relation("UserOwnedSubscriptions")
+  entitlementOverrides           SubscriptionEntitlementOverride[] @relation("UserEntitlementOverrides")
+  usageMeters                    UsageMeter[]                    @relation("UserUsageMeters")
+  usageRecords                   UsageRecord[]                   @relation("UserUsageRecords")
+  couponRedemptions              CouponRedemption[]              @relation("UserCouponRedemptions")
+  billingCustomer                BillingCustomer?                @relation("UserBillingCustomer")
+  invoices                       Invoice[]                       @relation("UserInvoices")
+  paymentTransactions            PaymentTransaction[]            @relation("UserPaymentTransactions")
+  refunds                        Refund[]                        @relation("UserRefunds")
 
   @@index([accountStatus], map: "users_account_status_idx")
   @@index([platformRole], map: "users_platform_role_idx")
