@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { extractTrustedClientIp, isTrustedRequestOrigin } from "@/modules/auth";
 import {
   AuthorizationError,
+  RateLimitError,
   ValidationError,
   toPublicErrorResponse,
 } from "@/platform/errors";
@@ -69,10 +70,70 @@ export function jsonNoStore(
   });
 }
 
+export function jsonPrivateNoStore(
+  payload: unknown,
+  statusCode: number,
+  requestId: string,
+  extraHeaders?: Record<string, string>,
+): NextResponse {
+  return NextResponse.json(serializeJsonSafe(payload), {
+    status: statusCode,
+    headers: {
+      "Cache-Control": "private, no-store, max-age=0",
+      Pragma: "no-cache",
+      Vary: "Cookie, Authorization",
+      "x-request-id": requestId,
+      ...(extraHeaders ?? {}),
+    },
+  });
+}
+
 export function handleRouteError(
   error: unknown,
   requestId: string,
 ): NextResponse {
   const { statusCode, body } = toPublicErrorResponse(error, requestId);
   return jsonNoStore(body, statusCode, requestId);
+}
+
+export function handlePrivateRouteError(
+  error: unknown,
+  requestId: string,
+): NextResponse {
+  const { statusCode, body } = toPublicErrorResponse(error, requestId);
+  const extraHeaders: Record<string, string> = {};
+  if (error instanceof RateLimitError) {
+    extraHeaders["Retry-After"] = String(error.retryAfterSeconds);
+  }
+  return jsonPrivateNoStore(body, statusCode, requestId, extraHeaders);
+}
+
+export function parsePaginationParams(
+  searchParams: URLSearchParams,
+  options?: { readonly defaultLimit?: number; readonly maxLimit?: number },
+): { readonly limit: number; readonly offset: number } {
+  const maxLimit = options?.maxLimit ?? 50;
+  const defaultLimit = options?.defaultLimit ?? 20;
+  const rawLimit = searchParams.get("limit");
+  const rawOffset = searchParams.get("offset");
+
+  let limit = defaultLimit;
+  if (rawLimit !== null && rawLimit.trim() !== "") {
+    const parsed = Number.parseInt(rawLimit, 10);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      throw new ValidationError("limit must be a positive integer.");
+    }
+    limit = Math.min(parsed, maxLimit);
+  }
+
+  let offset = 0;
+  if (rawOffset !== null && rawOffset.trim() !== "") {
+    const parsed = Number.parseInt(rawOffset, 10);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10_000) {
+      throw new ValidationError("offset must be an integer between 0 and 10000.");
+    }
+    offset = parsed;
+  }
+
+  return { limit, offset };
 }

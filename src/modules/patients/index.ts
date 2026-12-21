@@ -9,6 +9,7 @@ export * from "./emergency-contact-service";
 export * from "./family-invitation-service";
 export * from "./family-service";
 export * from "./guardian-service";
+export * from "./patient-api-helpers";
 export * from "./patient-audit-service";
 export * from "./patient-authorization";
 export * from "./patient-profile-service";

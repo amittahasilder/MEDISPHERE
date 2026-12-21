@@ -108,3 +108,47 @@ export async function recordDeniedPatientAccessAudit(params: {
     // Best-effort out-of-band denial logging must never mask the primary AuthorizationError.
   }
 }
+
+/**
+ * Lists append-only access audit history for an authorized patient subject
+ * (paginated). Never returns medical content or raw tokens.
+ */
+export async function listPatientAccessHistory(params: {
+  readonly patientId: string;
+  readonly actorUserId: string;
+  readonly limit?: number;
+  readonly offset?: number;
+  readonly requestId: string;
+  readonly prisma?: PrismaClient;
+}) {
+  const prisma = params.prisma ?? getPrismaClient();
+  const take = Math.min(Math.max(params.limit ?? 20, 1), 50);
+  const skip = Math.max(params.offset ?? 0, 0);
+
+  return withPlatformSystemTransaction(
+    prisma,
+    {
+      actorUserId: params.actorUserId,
+      actorScope: "SYSTEM",
+      requestId: params.requestId,
+    },
+    async (tx) =>
+      tx.patientAccessAuditEvent.findMany({
+        where: { patientId: params.patientId },
+        select: {
+          id: true,
+          patientId: true,
+          actorUserId: true,
+          action: true,
+          outcome: true,
+          reasonCode: true,
+          requestId: true,
+          metadata: true,
+          occurredAt: true,
+        },
+        orderBy: { occurredAt: "desc" },
+        take,
+        skip,
+      }),
+  );
+}

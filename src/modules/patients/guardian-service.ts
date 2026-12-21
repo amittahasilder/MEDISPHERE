@@ -565,7 +565,7 @@ export async function listGuardianVerificationQueue(params: {
   const prisma = params.prisma ?? getPrismaClient();
   await requirePlatformPermission(
     params.actor,
-    PLATFORM_PERMISSIONS.ORG_ONBOARDING_QUEUE_READ,
+    PLATFORM_PERMISSIONS.GUARDIAN_VERIFICATION_QUEUE_READ,
     { requestId: params.requestId, prisma },
   );
 
@@ -617,7 +617,7 @@ export async function reviewGuardianApplication(params: {
   const prisma = params.prisma ?? getPrismaClient();
   await requirePlatformPermission(
     params.actor,
-    PLATFORM_PERMISSIONS.ORG_ONBOARDING_REVIEW,
+    PLATFORM_PERMISSIONS.GUARDIAN_VERIFICATION_REVIEW,
     { requireRecentAuth: true, requestId: params.requestId, prisma },
   );
 
@@ -773,7 +773,7 @@ export async function suspendOrRevokeGuardianAuthority(params: {
   if (!isSelfRelinquish) {
     await requirePlatformPermission(
       params.actor,
-      PLATFORM_PERMISSIONS.ORG_ONBOARDING_REVIEW,
+      PLATFORM_PERMISSIONS.GUARDIAN_VERIFICATION_REVIEW,
       { requireRecentAuth: true, requestId: params.requestId, prisma },
     );
   } else {
@@ -849,17 +849,61 @@ export async function flagGuardianDispute(params: {
     throw new ValidationError("guardianRelationshipId must be a valid UUID.");
   }
   const prisma = params.prisma ?? getPrismaClient();
-  await requirePlatformPermission(
-    params.actor,
-    PLATFORM_PERMISSIONS.ORG_ONBOARDING_REVIEW,
-    { requireRecentAuth: true, requestId: params.requestId, prisma },
-  );
 
   const parsed = disputeSchema.safeParse(params.input);
   if (!parsed.success) {
     throw new ValidationError(
       parsed.error.issues.map((i) => i.message).join("; "),
     );
+  }
+
+  const isComplianceActor = params.actor.platformRoles.some(
+    (r) =>
+      r === "COMPLIANCE_ADMIN" ||
+      r === "SUPER_ADMIN" ||
+      r === "PLATFORM_ADMIN",
+  );
+  if (isComplianceActor) {
+    await requirePlatformPermission(
+      params.actor,
+      PLATFORM_PERMISSIONS.GUARDIAN_VERIFICATION_REVIEW,
+      { requireRecentAuth: true, requestId: params.requestId, prisma },
+    );
+  } else {
+    requireActiveVerifiedPatientActor(params.actor);
+    const linked = await withPlatformSystemTransaction(
+      prisma,
+      {
+        actorUserId: params.actor.userId,
+        actorScope: "SYSTEM",
+        requestId: params.requestId,
+      },
+      async (tx) => {
+        const target = await tx.guardianRelationship.findUnique({
+          where: { id: params.guardianRelationshipId },
+          select: { id: true, minorPatientId: true, guardianUserId: true },
+        });
+        if (!target) return null;
+        if (target.guardianUserId === params.actor.userId) return target;
+        const coGuardian = await tx.guardianRelationship.findFirst({
+          where: {
+            minorPatientId: target.minorPatientId,
+            guardianUserId: params.actor.userId,
+            verificationStatus: { in: ["VERIFIED", "PENDING_REVIEW"] },
+          },
+          select: { id: true },
+        });
+        return coGuardian ? target : "FORBIDDEN";
+      },
+    );
+    if (linked === null) {
+      throw new NotFoundError("Guardian relationship was not found.");
+    }
+    if (linked === "FORBIDDEN") {
+      throw new AuthorizationError(
+        "Only an authorized guardian of this minor or a compliance administrator can report a guardian dispute.",
+      );
+    }
   }
   const now = params.now ?? new Date();
 
@@ -953,6 +997,162 @@ export async function listGuardianVerificationHistory(params: {
         where: { guardianRelationshipId: rel.id },
         orderBy: { occurredAt: "asc" },
       });
+    },
+  );
+}
+
+/**
+ * Lists guardian relationships belonging to the authenticated actor (or for a
+ * specific minor if the actor is an authorized guardian of that minor).
+ */
+export async function listGuardianRelationships(params: {
+  readonly actor: VerifiedAuthActor;
+  readonly minorPatientId?: string;
+  readonly limit?: number;
+  readonly offset?: number;
+  readonly requestId: string;
+  readonly prisma?: PrismaClient;
+}) {
+  requireActiveVerifiedPatientActor(params.actor);
+  if (
+    params.minorPatientId &&
+    !z.string().uuid().safeParse(params.minorPatientId).success
+  ) {
+    throw new ValidationError("minorPatientId must be a valid UUID.");
+  }
+  const prisma = params.prisma ?? getPrismaClient();
+  const take = Math.min(Math.max(params.limit ?? 20, 1), 50);
+  const skip = Math.max(params.offset ?? 0, 0);
+
+  return withPlatformSystemTransaction(
+    prisma,
+    {
+      actorUserId: params.actor.userId,
+      actorScope: "SYSTEM",
+      requestId: params.requestId,
+    },
+    async (tx) => {
+      if (params.minorPatientId) {
+        const actorRel = await tx.guardianRelationship.findFirst({
+          where: {
+            minorPatientId: params.minorPatientId,
+            guardianUserId: params.actor.userId,
+          },
+          select: { id: true, verificationStatus: true },
+        });
+        if (!actorRel) {
+          throw new AuthorizationError(
+            "You are not authorized to list guardian relationships for this minor.",
+          );
+        }
+        return tx.guardianRelationship.findMany({
+          where: {
+            minorPatientId: params.minorPatientId,
+            ...(actorRel.verificationStatus === "VERIFIED"
+              ? {}
+              : { guardianUserId: params.actor.userId }),
+          },
+          select: {
+            id: true,
+            minorPatientId: true,
+            guardianUserId: true,
+            relationshipType: true,
+            verificationStatus: true,
+            authorityScope: true,
+            isDisputed: true,
+            expiresAt: true,
+            verifiedAt: true,
+            revokedAt: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+          orderBy: { createdAt: "desc" },
+          take,
+          skip,
+        });
+      }
+
+      return tx.guardianRelationship.findMany({
+        where: { guardianUserId: params.actor.userId },
+        select: {
+          id: true,
+          minorPatientId: true,
+          guardianUserId: true,
+          relationshipType: true,
+          verificationStatus: true,
+          authorityScope: true,
+          isDisputed: true,
+          expiresAt: true,
+          verifiedAt: true,
+          revokedAt: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+        orderBy: { createdAt: "desc" },
+        take,
+        skip,
+      });
+    },
+  );
+}
+
+/**
+ * Retrieves verification status metadata for a single guardian relationship.
+ */
+export async function getGuardianRelationshipStatus(params: {
+  readonly actor: VerifiedAuthActor;
+  readonly guardianRelationshipId: string;
+  readonly requestId: string;
+  readonly prisma?: PrismaClient;
+}) {
+  if (!z.string().uuid().safeParse(params.guardianRelationshipId).success) {
+    throw new ValidationError("guardianRelationshipId must be a valid UUID.");
+  }
+  requireActiveVerifiedPatientActor(params.actor);
+  const prisma = params.prisma ?? getPrismaClient();
+
+  return withPlatformSystemTransaction(
+    prisma,
+    {
+      actorUserId: params.actor.userId,
+      actorScope: "SYSTEM",
+      requestId: params.requestId,
+    },
+    async (tx) => {
+      const rel = await tx.guardianRelationship.findUnique({
+        where: { id: params.guardianRelationshipId },
+        select: {
+          id: true,
+          minorPatientId: true,
+          guardianUserId: true,
+          relationshipType: true,
+          verificationStatus: true,
+          authorityScope: true,
+          isDisputed: true,
+          disputeReason: true,
+          reviewNote: true,
+          expiresAt: true,
+          verifiedAt: true,
+          revokedAt: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
+      if (!rel) {
+        throw new NotFoundError("Guardian relationship was not found.");
+      }
+      const isCompliance = params.actor.platformRoles.some(
+        (r) =>
+          r === "COMPLIANCE_ADMIN" ||
+          r === "SUPER_ADMIN" ||
+          r === "PLATFORM_ADMIN",
+      );
+      if (!isCompliance && rel.guardianUserId !== params.actor.userId) {
+        throw new AuthorizationError(
+          "You are not authorized to view this guardian relationship status.",
+        );
+      }
+      return rel;
     },
   );
 }

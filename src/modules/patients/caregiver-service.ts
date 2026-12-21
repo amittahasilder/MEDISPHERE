@@ -704,3 +704,138 @@ export async function listCaregiverRelationshipHistory(params: {
       }),
   );
 }
+
+/**
+ * Revokes a pending caregiver invitation before acceptance.
+ */
+export async function revokeCaregiverInvitation(params: {
+  readonly actor: VerifiedAuthActor;
+  readonly patientId: string;
+  readonly invitationId: string;
+  readonly requestId: string;
+  readonly prisma?: PrismaClient;
+}) {
+  if (!z.string().uuid().safeParse(params.patientId).success) {
+    throw new ValidationError("patientId must be a valid UUID.");
+  }
+  if (!z.string().uuid().safeParse(params.invitationId).success) {
+    throw new ValidationError("invitationId must be a valid UUID.");
+  }
+  const prisma = params.prisma ?? getPrismaClient();
+
+  await authorizePatientSubjectAccess({
+    actor: params.actor,
+    patientId: params.patientId,
+    action: "PATIENT_CONSENT_MANAGE",
+    requestId: params.requestId,
+    prisma,
+  });
+
+  return withPlatformSystemTransaction(
+    prisma,
+    {
+      actorUserId: params.actor.userId,
+      actorScope: "SYSTEM",
+      requestId: params.requestId,
+    },
+    async (tx) => {
+      const inv = await tx.caregiverInvitation.findUnique({
+        where: { id: params.invitationId },
+      });
+      if (!inv || inv.patientId !== params.patientId) {
+        throw new NotFoundError("Caregiver invitation was not found.");
+      }
+      if (inv.status !== "PENDING") {
+        throw new ConflictError(
+          `Caregiver invitation cannot be revoked from status ${inv.status}.`,
+        );
+      }
+
+      const updated = await tx.caregiverInvitation.update({
+        where: { id: inv.id },
+        data: { status: "REVOKED" },
+      });
+
+      await writePatientAccessAuditInTx(tx, {
+        patientId: params.patientId,
+        actorUserId: params.actor.userId,
+        action: "CAREGIVER_INVITATION_REVOKED",
+        outcome: "ALLOWED",
+        reasonCode: "ALLOW_SELF_OWNER",
+        requestId: params.requestId,
+        metadata: { invitationId: inv.id },
+      });
+
+      return {
+        invitationId: updated.id,
+        patientId: updated.patientId,
+        status: updated.status,
+      };
+    },
+  );
+}
+
+/**
+ * Lists authorized caregiver relationships for a patient (paginated).
+ * Explicitly marks `hasAutomaticMedicalAccess: false`.
+ */
+export async function listCaregiverRelationships(params: {
+  readonly actor: VerifiedAuthActor;
+  readonly patientId: string;
+  readonly limit?: number;
+  readonly offset?: number;
+  readonly requestId: string;
+  readonly prisma?: PrismaClient;
+}) {
+  if (!z.string().uuid().safeParse(params.patientId).success) {
+    throw new ValidationError("patientId must be a valid UUID.");
+  }
+  const prisma = params.prisma ?? getPrismaClient();
+  const take = Math.min(Math.max(params.limit ?? 20, 1), 50);
+  const skip = Math.max(params.offset ?? 0, 0);
+
+  await authorizePatientSubjectAccess({
+    actor: params.actor,
+    patientId: params.patientId,
+    action: "PATIENT_CONSENT_MANAGE",
+    requestId: params.requestId,
+    prisma,
+  });
+
+  return withPlatformSystemTransaction(
+    prisma,
+    {
+      actorUserId: params.actor.userId,
+      actorScope: "SYSTEM",
+      requestId: params.requestId,
+    },
+    async (tx) => {
+      const rows = await tx.caregiverRelationship.findMany({
+        where: { patientId: params.patientId },
+        select: {
+          id: true,
+          patientId: true,
+          caregiverUserId: true,
+          relationshipLabel: true,
+          scope: true,
+          status: true,
+          expiresAt: true,
+          suspendedAt: true,
+          suspensionReason: true,
+          revokedAt: true,
+          revocationReason: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+        orderBy: { createdAt: "desc" },
+        take,
+        skip,
+      });
+
+      return rows.map((row) => ({
+        ...row,
+        hasAutomaticMedicalAccess: false as const,
+      }));
+    },
+  );
+}

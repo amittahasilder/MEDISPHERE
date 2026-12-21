@@ -75,6 +75,18 @@ describe("STEP 05 Centralized RBAC, ReBAC, Entitlement Separation & RLS Lookup U
     expect(
       hasPlatformPermission(
         ["COMPLIANCE_ADMIN"],
+        PLATFORM_PERMISSIONS.GUARDIAN_VERIFICATION_QUEUE_READ,
+      ),
+    ).toBe(true);
+    expect(
+      hasPlatformPermission(
+        ["COMPLIANCE_ADMIN"],
+        PLATFORM_PERMISSIONS.GUARDIAN_VERIFICATION_REVIEW,
+      ),
+    ).toBe(true);
+    expect(
+      hasPlatformPermission(
+        ["COMPLIANCE_ADMIN"],
         PLATFORM_PERMISSIONS.PLATFORM_ROLES_MANAGE,
       ),
     ).toBe(false);
@@ -90,6 +102,18 @@ describe("STEP 05 Centralized RBAC, ReBAC, Entitlement Separation & RLS Lookup U
       hasPlatformPermission(
         ["FINANCE_ADMIN"],
         PLATFORM_PERMISSIONS.DOCTOR_VERIFICATION_REVIEW,
+      ),
+    ).toBe(false);
+    expect(
+      hasPlatformPermission(
+        ["FINANCE_ADMIN"],
+        PLATFORM_PERMISSIONS.GUARDIAN_VERIFICATION_QUEUE_READ,
+      ),
+    ).toBe(false);
+    expect(
+      hasPlatformPermission(
+        ["SUPPORT_AGENT"],
+        PLATFORM_PERMISSIONS.GUARDIAN_VERIFICATION_REVIEW,
       ),
     ).toBe(false);
     expect(

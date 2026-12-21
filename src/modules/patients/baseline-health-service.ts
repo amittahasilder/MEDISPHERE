@@ -263,6 +263,7 @@ export async function upsertPatientBaselineHealth(params: {
 export async function getPatientBaselineHealth(params: {
   readonly actor: VerifiedAuthActor;
   readonly patientId: string;
+  readonly requestedPurpose?: string;
   readonly now?: Date;
   readonly requestId: string;
   readonly prisma?: PrismaClient;
@@ -277,6 +278,9 @@ export async function getPatientBaselineHealth(params: {
     actor: params.actor,
     patientId: params.patientId,
     action: "PATIENT_BASELINE_READ",
+    ...(params.requestedPurpose
+      ? { requestedPurpose: params.requestedPurpose }
+      : {}),
     requestId: params.requestId,
     now,
     prisma,

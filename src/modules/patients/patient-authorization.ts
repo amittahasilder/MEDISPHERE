@@ -36,10 +36,21 @@ export function requireActiveVerifiedPatientActor(
  *   cross-patient medical/profile access.
  * - Unverified, revoked, or expired guardian/caregiver/consent rows are denied.
  */
+export const BASELINE_READ_ALLOWED_PURPOSES = Object.freeze([
+  "EMERGENCY_PROFILE_VIEW",
+  "CARE_COORDINATION",
+  "CLINICAL_CONSULTATION",
+  "FAMILY_WELLNESS_SUMMARY",
+] as const);
+
+export type BaselineReadAllowedPurpose =
+  (typeof BASELINE_READ_ALLOWED_PURPOSES)[number];
+
 export async function authorizePatientSubjectAccess(params: {
   readonly actor: VerifiedAuthActor;
   readonly patientId: string;
   readonly action: PatientAccessAction;
+  readonly requestedPurpose?: string;
   readonly requestId: string;
   readonly now?: Date;
   readonly prisma?: PrismaClient;
@@ -52,6 +63,18 @@ export async function authorizePatientSubjectAccess(params: {
   const prisma = params.prisma ?? getPrismaClient();
   const env = getServerEnv();
   const now = params.now ?? new Date();
+
+  if (
+    params.requestedPurpose !== undefined &&
+    params.action === "PATIENT_BASELINE_READ" &&
+    !(BASELINE_READ_ALLOWED_PURPOSES as readonly string[]).includes(
+      params.requestedPurpose,
+    )
+  ) {
+    throw new AuthorizationError(
+      "Requested purpose is not authorized for baseline health summary access.",
+    );
+  }
 
   const snapshot = await withPlatformSystemTransaction(
     prisma,
@@ -99,6 +122,9 @@ export async function authorizePatientSubjectAccess(params: {
               granteeUserId: params.actor.userId,
               status: "ACTIVE",
               revokedAt: null,
+              ...(params.requestedPurpose
+                ? { purpose: params.requestedPurpose as never }
+                : {}),
             },
           }),
           tx.familyMember.count({
