@@ -37,3 +37,9 @@ Kids (`< 18`), Adult (`18–59`), and Senior (`>= 60`) zones are patient experie
 
 ## 6. STEP 07C Guardian-Managed Minor & Adulthood Transition Services
 - Implemented `src/modules/patients/guardian-service.ts` (`createGuardianManagedMinor`, `requestAdditionalGuardianAuthority`, `listAuthorizedDependents`, `getMinorProfileForGuardian`, `updateMinorProfileForGuardian`, `listGuardianVerificationQueue`, `reviewGuardianApplication`, `suspendOrRevokeGuardianAuthority`, `flagGuardianDispute`, `listGuardianVerificationHistory`, `evaluateAdulthoodTransitionEligibility`). See `docs/GUARDIAN_VERIFICATION.md` for full workflow & legal disclaimers.
+
+
+## 7. STEP 07D Caregiver Delegation, Explicit Consent & Baseline Health Services
+- **Caregiver Service (`src/modules/patients/caregiver-service.ts`):** `inviteCaregiver`, `acceptCaregiverInvitation` (single-use verified-email-bound, row-locked), `rejectCaregiverInvitation`, `suspendCaregiverRelationship`, `revokeCaregiverRelationship` (auto-revoking linked caregiver consents), and `listCaregiverRelationshipHistory`. Accepting a caregiver invitation activates the relationship ONLY (`hasAutomaticMedicalAccess: false`).
+- **Explicit Consent Service (`src/modules/patients/consent-service.ts`):** `grantPatientConsent` (purpose-scoped + field-level `allowedCategories`, requires `ACTIVE` caregiver relationship for `CAREGIVER_USER`, blocks self-grants and onward delegation), `revokePatientConsent` (row-locked immediate revocation, subscription-independent), and `listPatientConsents`.
+- **Baseline Health Summary Service (`src/modules/patients/baseline-health-service.ts`):** `upsertPatientBaselineHealth`, `getPatientBaselineHealth`, and `listBaselineHealthHistory` distinguishing `UNKNOWN`, `NONE_REPORTED`, and `PATIENT_REPORTED` (`provenanceLabel = "PATIENT_REPORTED_UNVERIFIED"`, `clinicianVerified: false`), enforcing field-level category redaction at the application layer in addition to PostgreSQL `FORCE RLS`.

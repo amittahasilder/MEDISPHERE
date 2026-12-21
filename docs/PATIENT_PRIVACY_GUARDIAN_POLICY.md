@@ -21,3 +21,9 @@
 ## STEP 07C Guardian Disputes & Adulthood Boundary Enforcement
 - Disputed guardian relationships (`is_disputed = true`) and subjects who have reached 18 years of age (`age(CURRENT_DATE, date_of_birth) >= INTERVAL '18 years'`) fail closed automatically in both ReBAC (`DENY_GUARDIAN_DISPUTED`, `DENY_MINOR_GUARDIAN_EXPIRED_AT_ADULTHOOD`) and PostgreSQL `FORCE RLS` even without any background scheduler.
 - Historical patient records are never deleted on guardianship revocation or adulthood transition, and no authentication account is ever auto-linked.
+
+
+## STEP 07D Caregiver Consent, Field-Level Projection & Concurrent Revocation Behavior
+- **Field-Level Consent Filtering:** Because `patient_baseline_profiles` stores multiple sensitive categories (`BLOOD_GROUP`, `ALLERGIES`, `MEDICATIONS`, `CONDITIONS`, `EMERGENCY_NOTES`), MediSphere enforces `allowedCategories` projection in `getPatientBaselineHealth` at the application layer in addition to PostgreSQL `FORCE RLS` — never relying on row-level security alone.
+- **Concurrent Revocation Semantics:** `revokePatientConsent` and `revokeCaregiverRelationship` acquire row-level `FOR UPDATE` locks before setting `status = 'REVOKED'` and `revoked_at = now()`. Any subsequent transaction immediately sees the revoked state under both application ReBAC and PostgreSQL `FORCE RLS`; an in-flight `READ COMMITTED` read transaction that started strictly before commit finishes its snapshot consistently, while all subsequent requests are denied immediately.
+- **Provenance Guarantee:** Baseline health summaries are always labeled `PATIENT_REPORTED_UNVERIFIED` (`clinicianVerified: false`) and enforced by PostgreSQL CHECK constraint `patient_baseline_provenance_never_clinician`.

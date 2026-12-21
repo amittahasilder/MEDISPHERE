@@ -271,3 +271,36 @@ export function buildFamilyInvitationEmail(params: {
     },
   };
 }
+
+
+/**
+ * Builds a caregiver delegation invitation email.
+ * Plaintext token is carried ONLY in the outgoing message body and isolated
+ * `testMeta` (for local test mailbox verification) — NEVER persisted or logged.
+ */
+export function buildCaregiverInvitationEmail(params: {
+  readonly to: string;
+  readonly relationshipLabel: string;
+  readonly proposedScope: string;
+  readonly inviteUrl: string;
+  readonly token: string;
+  readonly expiresAtIso: string;
+}): EmailMessage {
+  const safeRel = escapeHtml(params.relationshipLabel);
+  const safeScope = escapeHtml(params.proposedScope);
+  const safeUrl = escapeHtml(params.inviteUrl);
+
+  return {
+    kind: "CAREGIVER_INVITATION",
+    to: params.to,
+    subject: `MediSphere Caregiver Invitation (${params.relationshipLabel})`,
+    text: `You have been invited to serve as a MediSphere caregiver (${params.relationshipLabel}, scope: ${params.proposedScope}).\n\nPrivacy Notice: Accepting this relationship does NOT automatically grant access to private medical or baseline health information; explicit patient consent is required separately.\n\nAccept using your verified MediSphere account (${params.to}):\n${params.inviteUrl}\n\nExpires on ${params.expiresAtIso}.`,
+    html: `<p>You have been invited to serve as a MediSphere caregiver (<strong>${safeRel}</strong>, scope: <strong>${safeScope}</strong>).</p><p><em>Privacy Notice:</em> Accepting this relationship does not automatically grant access to private health information; explicit patient consent is required separately.</p><p><a href="${safeUrl}">Review &amp; Accept Caregiver Invitation</a></p><p>Expires on ${escapeHtml(params.expiresAtIso)}.</p>`,
+    testMeta: {
+      inviteUrl: params.inviteUrl,
+      token: params.token,
+      relationshipLabel: params.relationshipLabel,
+      proposedScope: params.proposedScope,
+    },
+  };
+}

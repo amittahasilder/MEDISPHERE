@@ -179,3 +179,14 @@
   4. **Documentation:** Created `docs/GUARDIAN_VERIFICATION.md` and updated `docs/DATABASE_DESIGN.md`, `docs/PATIENT_ARCHITECTURE.md`, `docs/PATIENT_PRIVACY_GUARDIAN_POLICY.md`, and `docs/DEVELOPMENT_PROGRESS.md`.
 - **Outstanding STEP 06 Browser E2E Note (Preserved):** Authenticated MFA Admin Playwright browser scenarios (admin price publish, coupon create/deactivate, sandbox settle, partial refund) remain open and must be executed before final STEP 07 release.
 - **Exact Next Task:** **STEP 07D — Caregiver Delegation, Explicit Adult Consent Mutation Services & Baseline Safety Summaries** (transactional caregiver delegation/acceptance/revocation, purpose-scoped `PatientConsentGrant` creation/revocation/expiry, non-diagnostic `PatientBaselineProfile` CRUD, and PostgreSQL security integration tests).
+
+
+## STEP 07D — Caregiver Delegation, Explicit Consent & Baseline Health Summaries (Checkpoint)
+- **Status:** Completed & Verified (Verified STEP 07D checkpoint commit; full STEP 07 completion pending STEP 07E APIs & UI)
+- **Key Deliverables Implemented:**
+  1. **Schema & Migration #15 (`20261221061558_caregiver_invitations_consent_scopes_baseline_provenance_rls`):** Added `caregiver_invitations`, `caregiver_relationship_events`, `patient_consent_events`, `patient_baseline_history_events` (all append-only `ERRCODE 42501` + `FORCE RLS`), `SUSPENDED` caregiver state, `BaselineReportingStatus` (`UNKNOWN`, `NONE_REPORTED`, `PATIENT_REPORTED`), `allowed_categories` on `patient_consent_grants`, `patient_baseline_provenance_never_clinician` CHECK constraint, and upgraded `FORCE RLS` requiring active non-suspended caregiver relationships for `CAREGIVER_USER` consent grants.
+  2. **Caregiver, Consent & Baseline Services:** Implemented `src/modules/patients/caregiver-service.ts`, `src/modules/patients/consent-service.ts`, and `src/modules/patients/baseline-health-service.ts` with SHA-256 hashed single-use caregiver invitations (`buildCaregiverInvitationEmail`), field-level baseline category redaction, subscription-independent safety-floor access, and onward-delegation blocking.
+  3. **Automated Tests:** Added `tests/unit/caregiver-consent-baseline.test.ts` (`2/2`) and `tests/integration/caregiver-consent-baseline.test.ts` (`2/2` on PostgreSQL 19).
+  4. **Documentation:** Updated `docs/DATABASE_DESIGN.md`, `docs/PATIENT_ARCHITECTURE.md`, `docs/PATIENT_PRIVACY_GUARDIAN_POLICY.md`, and `docs/DEVELOPMENT_PROGRESS.md`.
+- **Outstanding STEP 06 Browser E2E Note (Preserved Open):** Authenticated MFA Admin Playwright browser scenarios (admin price publish, coupon create/deactivate, sandbox settle, partial refund) remain open and must be executed before final STEP 07 release.
+- **Exact Next Task:** **STEP 07E — Patient, Family, Guardian, Caregiver & Consent HTTP APIs, Bilingual EN/BN Interfaces, Playwright E2E (including outstanding STEP 06 admin browser scenarios) & Final STEP 07 Release**.

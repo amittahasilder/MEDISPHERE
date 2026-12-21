@@ -55,23 +55,47 @@ export interface GuardianRelationshipSnapshot {
   readonly expiresAt: Date | null;
 }
 
+export type BaselineHealthCategory =
+  | "BLOOD_GROUP"
+  | "ALLERGIES"
+  | "MEDICATIONS"
+  | "CONDITIONS"
+  | "EMERGENCY_NOTES";
+
+export const ALL_BASELINE_HEALTH_CATEGORIES: readonly BaselineHealthCategory[] =
+  Object.freeze([
+    "BLOOD_GROUP",
+    "ALLERGIES",
+    "MEDICATIONS",
+    "CONDITIONS",
+    "EMERGENCY_NOTES",
+  ] as const);
+
 export interface CaregiverRelationshipSnapshot {
   readonly patientId: string;
   readonly caregiverUserId: string;
-  readonly status: "PENDING_CONSENT" | "ACTIVE" | "REVOKED" | "EXPIRED";
+  readonly status:
+    | "PENDING_CONSENT"
+    | "ACTIVE"
+    | "SUSPENDED"
+    | "REVOKED"
+    | "EXPIRED";
   readonly scope:
     | "APPOINTMENTS_ONLY"
     | "EMERGENCY_CONTACT"
     | "CARE_COORDINATION"
     | "FULL_DELEGATED_VIEW";
+  readonly suspendedAt?: Date | null;
   readonly revokedAt: Date | null;
   readonly expiresAt: Date | null;
 }
 
 export interface PatientConsentGrantSnapshot {
   readonly patientId: string;
+  readonly granteeType?: "USER" | "DOCTOR_USER" | "ORGANIZATION" | "CAREGIVER_USER";
   readonly granteeUserId: string | null;
   readonly purpose: ConsentPurposeCode;
+  readonly allowedCategories?: readonly string[];
   readonly status: "ACTIVE" | "REVOKED" | "EXPIRED";
   readonly revokedAt: Date | null;
   readonly expiresAt: Date | null;
@@ -103,6 +127,8 @@ export interface PatientAccessDecision {
     | "DENY_GUARDIAN_DISPUTED"
     | "DENY_MINOR_GUARDIAN_EXPIRED_AT_ADULTHOOD"
     | "DENY_GUARDIAN_SCOPE_INSUFFICIENT"
+    | "DENY_CAREGIVER_RELATIONSHIP_INACTIVE"
+    | "DENY_CAREGIVER_MISSING_CONSENT"
     | "DENY_FAMILY_MEMBERSHIP_INSUFFICIENT"
     | "DENY_PLATFORM_ADMIN_NO_DEFAULT_PATIENT_ACCESS"
     | "DENY_SUBSCRIPTION_NEVER_GRANTS_MEDICAL_ACCESS"
@@ -276,7 +302,7 @@ export function evaluatePatientAccessDecision(
   // 4. Explicit non-clinical consent grant (for read-only delegated/caregiver/emergency views)
   const requiredPurposes = consentPurposesForAction(input.action);
   if (requiredPurposes.length > 0) {
-    const hasExplicitConsent = input.consentGrants.some(
+    const matchingGrants = input.consentGrants.filter(
       (cg) =>
         cg.patientId === input.subject.patientId &&
         cg.granteeUserId === input.actor.userId &&
@@ -286,16 +312,58 @@ export function evaluatePatientAccessDecision(
         requiredPurposes.includes(cg.purpose),
     );
 
-    if (hasExplicitConsent) {
-      // If caregiver relationship exists and is explicitly REVOKED, do not allow via stale caregiver path
-      if (
-        input.caregiverRelationship &&
-        input.caregiverRelationship.caregiverUserId === input.actor.userId &&
-        input.caregiverRelationship.status === "REVOKED"
-      ) {
-        return { allowed: false, reasonCode: "DENY_BY_DEFAULT" };
+    if (matchingGrants.length > 0) {
+      const caregiver = input.caregiverRelationship;
+      const caregiverActive =
+        caregiver !== null &&
+        caregiver.caregiverUserId === input.actor.userId &&
+        caregiver.status === "ACTIVE" &&
+        caregiver.revokedAt === null &&
+        (caregiver.suspendedAt ?? null) === null &&
+        isNotExpired(caregiver.expiresAt, now);
+
+      const hasValidGrant = matchingGrants.some((cg) => {
+        if (cg.granteeType === "CAREGIVER_USER") {
+          return caregiverActive;
+        }
+        if (
+          caregiver &&
+          caregiver.caregiverUserId === input.actor.userId &&
+          (caregiver.status === "REVOKED" || caregiver.status === "SUSPENDED")
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+      if (hasValidGrant) {
+        return { allowed: true, reasonCode: "ALLOW_EXPLICIT_CONSENT" };
       }
-      return { allowed: true, reasonCode: "ALLOW_EXPLICIT_CONSENT" };
+      return {
+        allowed: false,
+        reasonCode: "DENY_CAREGIVER_RELATIONSHIP_INACTIVE",
+      };
+    }
+
+    // Active caregiver relationship WITHOUT explicit consent MUST be denied
+    if (
+      input.caregiverRelationship &&
+      input.caregiverRelationship.caregiverUserId === input.actor.userId
+    ) {
+      if (
+        input.caregiverRelationship.status === "SUSPENDED" ||
+        input.caregiverRelationship.status === "REVOKED" ||
+        input.caregiverRelationship.status === "EXPIRED"
+      ) {
+        return {
+          allowed: false,
+          reasonCode: "DENY_CAREGIVER_RELATIONSHIP_INACTIVE",
+        };
+      }
+      return {
+        allowed: false,
+        reasonCode: "DENY_CAREGIVER_MISSING_CONSENT",
+      };
     }
   }
 

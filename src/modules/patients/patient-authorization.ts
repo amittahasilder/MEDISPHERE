@@ -6,7 +6,9 @@ import { getPrismaClient } from "@/platform/db/prisma";
 import { withPlatformSystemTransaction } from "@/platform/db/tenant-context";
 import { AuthorizationError, NotFoundError } from "@/platform/errors";
 import {
+  ALL_BASELINE_HEALTH_CATEGORIES,
   evaluatePatientAccessDecision,
+  type BaselineHealthCategory,
   type PatientAccessAction,
   type PatientAccessDecision,
 } from "./domain/rebac-policy";
@@ -44,6 +46,7 @@ export async function authorizePatientSubjectAccess(params: {
 }): Promise<{
   readonly decision: PatientAccessDecision;
   readonly patientUserId: string | null;
+  readonly allowedBaselineCategories: readonly BaselineHealthCategory[];
 }> {
   requireActiveVerifiedPatientActor(params.actor);
   const prisma = params.prisma ?? getPrismaClient();
@@ -172,14 +175,17 @@ export async function authorizePatientSubjectAccess(params: {
           caregiverUserId: snapshot.caregiverRel.caregiverUserId,
           status: snapshot.caregiverRel.status,
           scope: snapshot.caregiverRel.scope,
+          suspendedAt: snapshot.caregiverRel.suspendedAt,
           revokedAt: snapshot.caregiverRel.revokedAt,
           expiresAt: snapshot.caregiverRel.expiresAt,
         }
       : null,
     consentGrants: snapshot.consentGrants.map((cg) => ({
       patientId: cg.patientId,
+      granteeType: cg.granteeType,
       granteeUserId: cg.granteeUserId,
       purpose: cg.purpose,
+      allowedCategories: cg.allowedCategories,
       status: cg.status,
       revokedAt: cg.revokedAt,
       expiresAt: cg.expiresAt,
@@ -202,8 +208,39 @@ export async function authorizePatientSubjectAccess(params: {
     );
   }
 
+  // Compute field-level baseline category allowlist (never relying on RLS alone)
+  let allowedBaselineCategories: readonly BaselineHealthCategory[] = [];
+  if (
+    decision.reasonCode === "ALLOW_SELF_OWNER" ||
+    decision.reasonCode === "ALLOW_VERIFIED_GUARDIAN"
+  ) {
+    allowedBaselineCategories = ALL_BASELINE_HEALTH_CATEGORIES;
+  } else if (
+    decision.reasonCode === "ALLOW_EXPLICIT_CONSENT" ||
+    decision.reasonCode === "ALLOW_VERIFIED_CLINICAL_CONSENT"
+  ) {
+    const activeGrants = snapshot.consentGrants.filter(
+      (cg) =>
+        cg.status === "ACTIVE" &&
+        cg.revokedAt === null &&
+        (cg.expiresAt === null || cg.expiresAt.getTime() > now.getTime()),
+    );
+    const union = new Set<BaselineHealthCategory>();
+    for (const grant of activeGrants) {
+      for (const cat of grant.allowedCategories) {
+        if (
+          (ALL_BASELINE_HEALTH_CATEGORIES as readonly string[]).includes(cat)
+        ) {
+          union.add(cat as BaselineHealthCategory);
+        }
+      }
+    }
+    allowedBaselineCategories = Array.from(union);
+  }
+
   return {
     decision,
     patientUserId: snapshot.patient.userId,
+    allowedBaselineCategories,
   };
 }

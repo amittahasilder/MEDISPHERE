@@ -115,8 +115,23 @@ enum GuardianAuthorityScope {
 enum CaregiverRelationshipStatus {
   PENDING_CONSENT
   ACTIVE
+  SUSPENDED
   REVOKED
   EXPIRED
+}
+
+enum CaregiverInvitationStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  REVOKED
+  EXPIRED
+}
+
+enum BaselineReportingStatus {
+  UNKNOWN
+  NONE_REPORTED
+  PATIENT_REPORTED
 }
 
 enum CaregiverScope {
@@ -175,10 +190,12 @@ model PatientProfile {
   emergencyContacts PatientEmergencyContact[]
   baselineProfile   PatientBaselineProfile?
   familyMemberships FamilyMember[]
-  guardians         GuardianRelationship[]    @relation("MinorPatientGuardians")
-  caregivers        CaregiverRelationship[]
-  consentGrants     PatientConsentGrant[]
-  accessAuditEvents PatientAccessAuditEvent[]
+  guardians              GuardianRelationship[]        @relation("MinorPatientGuardians")
+  caregivers             CaregiverRelationship[]
+  caregiverInvitations   CaregiverInvitation[]
+  consentGrants          PatientConsentGrant[]
+  baselineHistoryEvents  PatientBaselineHistoryEvent[]
+  accessAuditEvents      PatientAccessAuditEvent[]
 
   @@index([subjectType, ageZone], map: "patients_subject_age_zone_idx")
   @@index([status], map: "patients_status_idx")
@@ -208,22 +225,47 @@ model PatientEmergencyContact {
 /// Non-diagnostic patient-declared baseline safety summary (allergies, chronic
 /// conditions, current medications, emergency notes). Strictly protected under
 /// FORCE RLS; never accessible via family membership, admin role, or subscription.
+/// Never presented as clinician-verified.
 model PatientBaselineProfile {
-  id                        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  patientId                 String    @unique @map("patient_id") @db.Uuid
-  allergiesSummary          String?   @map("allergies_summary") @db.VarChar(1000)
-  chronicConditionsSummary  String?   @map("chronic_conditions_summary") @db.VarChar(1000)
-  currentMedicationsSummary String?   @map("current_medications_summary") @db.VarChar(1000)
-  emergencyNotes            String?   @map("emergency_notes") @db.VarChar(1000)
-  lastReviewedAt            DateTime? @map("last_reviewed_at") @db.Timestamptz(6)
-  updatedByUserId           String    @map("updated_by_user_id") @db.Uuid
-  createdAt                 DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt                 DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                        String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  patientId                 String                  @unique @map("patient_id") @db.Uuid
+  bloodGroupStatus          BaselineReportingStatus @default(UNKNOWN) @map("blood_group_status")
+  allergiesStatus           BaselineReportingStatus @default(UNKNOWN) @map("allergies_status")
+  allergiesSummary          String?                 @map("allergies_summary") @db.VarChar(1000)
+  conditionsStatus          BaselineReportingStatus @default(UNKNOWN) @map("conditions_status")
+  chronicConditionsSummary  String?                 @map("chronic_conditions_summary") @db.VarChar(1000)
+  medicationsStatus         BaselineReportingStatus @default(UNKNOWN) @map("medications_status")
+  currentMedicationsSummary String?                 @map("current_medications_summary") @db.VarChar(1000)
+  notesStatus               BaselineReportingStatus @default(UNKNOWN) @map("notes_status")
+  emergencyNotes            String?                 @map("emergency_notes") @db.VarChar(1000)
+  provenanceLabel           String                  @default("PATIENT_REPORTED_UNVERIFIED") @map("provenance_label") @db.VarChar(64)
+  lastReviewedAt            DateTime?               @map("last_reviewed_at") @db.Timestamptz(6)
+  updatedByUserId           String                  @map("updated_by_user_id") @db.Uuid
+  createdAt                 DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                 DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   patient       PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
   updatedByUser User           @relation("UserUpdatedPatientBaselines", fields: [updatedByUserId], references: [id], onDelete: Restrict)
 
   @@map("patient_baseline_profiles")
+}
+
+/// Append-only provenance update history for baseline health summaries.
+/// Records changed categories & reporting statuses only (never raw medical text).
+model PatientBaselineHistoryEvent {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  patientId         String   @map("patient_id") @db.Uuid
+  actorUserId       String   @map("actor_user_id") @db.Uuid
+  changedCategories String[] @map("changed_categories")
+  provenanceLabel   String   @default("PATIENT_REPORTED_UNVERIFIED") @map("provenance_label") @db.VarChar(64)
+  requestId         String   @map("request_id") @db.VarChar(128)
+  occurredAt        DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  patient   PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  actorUser User           @relation("UserBaselineHistoryEvents", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([patientId, occurredAt], map: "patient_baseline_history_patient_time_idx")
+  @@map("patient_baseline_history_events")
 }
 
 /// Household/family wellness workspace. Membership NEVER grants automatic
@@ -346,7 +388,8 @@ model GuardianVerificationEvent {
 }
 
 /// Delegated caregiver relationship (e.g., for Senior Zone or adult assistance).
-/// Requires explicit patient/guardian consent before any profile data is visible.
+/// Accepting an invitation activates the relationship ONLY — it NEVER grants
+/// automatic private medical access without a matching ACTIVE PatientConsentGrant.
 model CaregiverRelationship {
   id                String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   patientId         String                      @map("patient_id") @db.Uuid
@@ -356,49 +399,120 @@ model CaregiverRelationship {
   scope             CaregiverScope              @default(CARE_COORDINATION)
   grantedByUserId   String                      @map("granted_by_user_id") @db.Uuid
   grantedAt         DateTime?                   @map("granted_at") @db.Timestamptz(6)
+  suspendedAt       DateTime?                   @map("suspended_at") @db.Timestamptz(6)
+  suspensionReason  String?                     @map("suspension_reason") @db.VarChar(500)
   expiresAt         DateTime?                   @map("expires_at") @db.Timestamptz(6)
   revokedAt         DateTime?                   @map("revoked_at") @db.Timestamptz(6)
   revocationReason  String?                     @map("revocation_reason") @db.VarChar(500)
   createdAt         DateTime                    @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime                    @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  patient       PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
-  caregiverUser User           @relation("UserCaregiverRelationships", fields: [caregiverUserId], references: [id], onDelete: Restrict)
-  grantedByUser User           @relation("UserGrantedCaregiverRelationships", fields: [grantedByUserId], references: [id], onDelete: Restrict)
+  patient       PatientProfile               @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  caregiverUser User                         @relation("UserCaregiverRelationships", fields: [caregiverUserId], references: [id], onDelete: Restrict)
+  grantedByUser User                         @relation("UserGrantedCaregiverRelationships", fields: [grantedByUserId], references: [id], onDelete: Restrict)
+  events        CaregiverRelationshipEvent[]
+  consentGrants PatientConsentGrant[]
 
   @@unique([patientId, caregiverUserId], map: "caregiver_relationships_patient_caregiver_unique")
   @@index([caregiverUserId, status], map: "caregiver_relationships_caregiver_status_idx")
   @@map("caregiver_relationships")
 }
 
+/// Verified-email-bound single-use caregiver invitation (SHA-256 hashed token).
+model CaregiverInvitation {
+  id                String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  patientId         String                    @map("patient_id") @db.Uuid
+  invitedEmail      String                    @map("invited_email") @db.VarChar(320)
+  relationshipLabel String                    @map("relationship_label") @db.VarChar(100)
+  proposedScope     CaregiverScope            @default(CARE_COORDINATION) @map("proposed_scope")
+  tokenHash         String                    @unique @map("token_hash") @db.VarChar(128)
+  status            CaregiverInvitationStatus @default(PENDING)
+  expiresAt         DateTime                  @map("expires_at") @db.Timestamptz(6)
+  invitedByUserId   String                    @map("invited_by_user_id") @db.Uuid
+  acceptedByUserId  String?                   @map("accepted_by_user_id") @db.Uuid
+  createdAt         DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  patient        PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  invitedByUser  User           @relation("UserSentCaregiverInvitations", fields: [invitedByUserId], references: [id], onDelete: Restrict)
+  acceptedByUser User?          @relation("UserAcceptedCaregiverInvitations", fields: [acceptedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([patientId, status], map: "caregiver_invitations_patient_status_idx")
+  @@index([invitedEmail, status], map: "caregiver_invitations_email_status_idx")
+  @@map("caregiver_invitations")
+}
+
+/// Append-only lifecycle history for caregiver relationships (`ERRCODE 42501`).
+model CaregiverRelationshipEvent {
+  id                      String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  caregiverRelationshipId String                       @map("caregiver_relationship_id") @db.Uuid
+  actorUserId             String                       @map("actor_user_id") @db.Uuid
+  eventType               String                       @map("event_type") @db.VarChar(64)
+  fromStatus              CaregiverRelationshipStatus? @map("from_status")
+  toStatus                CaregiverRelationshipStatus? @map("to_status")
+  reason                  String?                      @db.VarChar(500)
+  requestId               String                       @map("request_id") @db.VarChar(128)
+  occurredAt              DateTime                     @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  caregiverRelationship CaregiverRelationship @relation(fields: [caregiverRelationshipId], references: [id], onDelete: Cascade)
+  actorUser             User                  @relation("UserCaregiverRelationshipEvents", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([caregiverRelationshipId, occurredAt], map: "caregiver_relationship_events_rel_time_idx")
+  @@map("caregiver_relationship_events")
+}
+
 /// Explicit deny-by-default ReBAC consent grant.
 /// Every non-owner, non-verified-guardian access MUST be backed by an ACTIVE,
-/// non-expired, non-revoked consent grant matching the requested purpose.
+/// non-expired, non-revoked consent grant matching the requested purpose & category.
 model PatientConsentGrant {
-  id                    String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  patientId             String             @map("patient_id") @db.Uuid
-  granteeType           ConsentGranteeType @map("grantee_type")
-  granteeUserId         String?            @map("grantee_user_id") @db.Uuid
-  granteeOrganizationId String?            @map("grantee_organization_id") @db.Uuid
-  purpose               ConsentPurpose
-  status                ConsentGrantStatus @default(ACTIVE)
-  grantedByUserId       String             @map("granted_by_user_id") @db.Uuid
-  grantedAt             DateTime           @default(now()) @map("granted_at") @db.Timestamptz(6)
-  expiresAt             DateTime?          @map("expires_at") @db.Timestamptz(6)
-  revokedAt             DateTime?          @map("revoked_at") @db.Timestamptz(6)
-  revocationReason      String?            @map("revocation_reason") @db.VarChar(500)
-  createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt             DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                      String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  patientId               String             @map("patient_id") @db.Uuid
+  granteeType             ConsentGranteeType @map("grantee_type")
+  granteeUserId           String?            @map("grantee_user_id") @db.Uuid
+  granteeOrganizationId   String?            @map("grantee_organization_id") @db.Uuid
+  caregiverRelationshipId String?            @map("caregiver_relationship_id") @db.Uuid
+  purpose                 ConsentPurpose
+  allowedCategories       String[]           @default([]) @map("allowed_categories")
+  status                  ConsentGrantStatus @default(ACTIVE)
+  grantedByUserId         String             @map("granted_by_user_id") @db.Uuid
+  grantedAt               DateTime           @default(now()) @map("granted_at") @db.Timestamptz(6)
+  expiresAt               DateTime?          @map("expires_at") @db.Timestamptz(6)
+  revokedAt               DateTime?          @map("revoked_at") @db.Timestamptz(6)
+  revocationReason        String?            @map("revocation_reason") @db.VarChar(500)
+  createdAt               DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  patient             PatientProfile @relation(fields: [patientId], references: [id], onDelete: Cascade)
-  granteeUser         User?          @relation("UserReceivedConsentGrants", fields: [granteeUserId], references: [id], onDelete: Restrict)
-  granteeOrganization Organization?  @relation("OrgReceivedConsentGrants", fields: [granteeOrganizationId], references: [id], onDelete: Restrict)
-  grantedByUser       User           @relation("UserIssuedConsentGrants", fields: [grantedByUserId], references: [id], onDelete: Restrict)
+  patient               PatientProfile         @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  granteeUser           User?                  @relation("UserReceivedConsentGrants", fields: [granteeUserId], references: [id], onDelete: Restrict)
+  granteeOrganization   Organization?          @relation("OrgReceivedConsentGrants", fields: [granteeOrganizationId], references: [id], onDelete: Restrict)
+  caregiverRelationship CaregiverRelationship? @relation(fields: [caregiverRelationshipId], references: [id], onDelete: SetNull)
+  grantedByUser         User                   @relation("UserIssuedConsentGrants", fields: [grantedByUserId], references: [id], onDelete: Restrict)
+  events                PatientConsentEvent[]
 
   @@index([patientId, status, purpose], map: "patient_consent_grants_patient_status_idx")
   @@index([granteeUserId, status], map: "patient_consent_grants_grantee_user_idx")
   @@index([granteeOrganizationId, status], map: "patient_consent_grants_grantee_org_idx")
+  @@index([caregiverRelationshipId], map: "patient_consent_grants_caregiver_rel_idx")
   @@map("patient_consent_grants")
+}
+
+/// Append-only history for consent grants & revocations (`ERRCODE 42501`).
+model PatientConsentEvent {
+  id             String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  consentGrantId String              @map("consent_grant_id") @db.Uuid
+  actorUserId    String              @map("actor_user_id") @db.Uuid
+  eventType      String              @map("event_type") @db.VarChar(64)
+  fromStatus     ConsentGrantStatus? @map("from_status")
+  toStatus       ConsentGrantStatus? @map("to_status")
+  reason         String?             @db.VarChar(500)
+  requestId      String              @map("request_id") @db.VarChar(128)
+  occurredAt     DateTime            @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  consentGrant PatientConsentGrant @relation(fields: [consentGrantId], references: [id], onDelete: Cascade)
+  actorUser    User                @relation("UserPatientConsentEvents", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([consentGrantId, occurredAt], map: "patient_consent_events_grant_time_idx")
+  @@map("patient_consent_events")
 }
 
 /// Append-only audit log for patient identity, guardian, caregiver & consent events.

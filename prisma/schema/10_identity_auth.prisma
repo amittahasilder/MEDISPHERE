@@ -77,8 +77,13 @@ model User {
   guardianVerificationEvents     GuardianVerificationEvent[]     @relation("UserGuardianVerificationEvents")
   caregiverRelationships         CaregiverRelationship[]         @relation("UserCaregiverRelationships")
   grantedCaregiverRelationships  CaregiverRelationship[]         @relation("UserGrantedCaregiverRelationships")
+  sentCaregiverInvitations       CaregiverInvitation[]           @relation("UserSentCaregiverInvitations")
+  acceptedCaregiverInvitations   CaregiverInvitation[]           @relation("UserAcceptedCaregiverInvitations")
+  caregiverRelationshipEvents    CaregiverRelationshipEvent[]    @relation("UserCaregiverRelationshipEvents")
   receivedConsentGrants          PatientConsentGrant[]           @relation("UserReceivedConsentGrants")
   issuedConsentGrants            PatientConsentGrant[]           @relation("UserIssuedConsentGrants")
+  patientConsentEvents           PatientConsentEvent[]           @relation("UserPatientConsentEvents")
+  baselineHistoryEvents          PatientBaselineHistoryEvent[]   @relation("UserBaselineHistoryEvents")
   patientAccessAuditEvents       PatientAccessAuditEvent[]       @relation("UserPatientAccessAudits")
 
   @@index([accountStatus], map: "users_account_status_idx")

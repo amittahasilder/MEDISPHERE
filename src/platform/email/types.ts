@@ -6,7 +6,8 @@ export type EmailTemplateKind =
   | "SECURITY_ALERT"
   | "ACCOUNT_NOTIFICATION"
   | "ORGANIZATION_INVITATION"
-  | "FAMILY_INVITATION";
+  | "FAMILY_INVITATION"
+  | "CAREGIVER_INVITATION";
 
 export type EmailDeliveryMode = "live_smtp" | "local_test" | "unconfigured";
 

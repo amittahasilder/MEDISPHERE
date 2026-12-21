@@ -362,6 +362,7 @@ describe("STEP 07A Patient Subject Identity, Family, Guardian, Consent & FORCE R
     expect(revokedGuardianView).toHaveLength(0);
 
     // 5. Explicit consent grant gives Caregiver C read access; revocation removes it immediately
+    // 5. Explicit CAREGIVER_USER consent requires BOTH an ACTIVE caregiver_relationship AND ACTIVE consent under FORCE RLS
     const consent = await withUserAccountTransaction(
       prisma,
       {
@@ -376,8 +377,46 @@ describe("STEP 07A Patient Subject Identity, Family, Guardian, Consent & FORCE R
             granteeType: "CAREGIVER_USER",
             granteeUserId: caregiverCId,
             purpose: "CARE_COORDINATION",
+            allowedCategories: ["ALLERGIES"],
             status: "ACTIVE",
             grantedByUserId: userAId,
+          },
+        }),
+    );
+
+    // Without ACTIVE caregiver_relationship, CAREGIVER_USER consent alone sees 0 rows
+    const caregiverWithoutRel = await withUserAccountTransaction(
+      prisma,
+      {
+        actorUserId: caregiverCId,
+        actorScope: "PATIENT",
+        requestId: `p07a-cg-norel-${RUN_ID}`,
+      },
+      async (tx) =>
+        tx.patientBaselineProfile.findMany({
+          where: { patientId: adultPatient.id },
+        }),
+    );
+    expect(caregiverWithoutRel).toHaveLength(0);
+
+    // Activate caregiver_relationship -> now CAREGIVER_USER + ACTIVE consent sees 1 row
+    await withUserAccountTransaction(
+      prisma,
+      {
+        actorUserId: userAId,
+        actorScope: "PATIENT",
+        requestId: `p07a-cg-rel-create-${RUN_ID}`,
+      },
+      async (tx) =>
+        tx.caregiverRelationship.create({
+          data: {
+            patientId: adultPatient.id,
+            caregiverUserId: caregiverCId,
+            relationshipLabel: "Designated Caregiver",
+            status: "ACTIVE",
+            scope: "CARE_COORDINATION",
+            grantedByUserId: userAId,
+            grantedAt: new Date(),
           },
         }),
     );
