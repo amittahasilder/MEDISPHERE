@@ -18,6 +18,25 @@ const REQUEST_ID_HEADER = "x-request-id";
  * validates the live database session, revocation status, account suspension status,
  * email verification, and MFA requirements.
  */
+function isProtectedUiPath(pathname: string): boolean {
+  return (
+    pathname === "/account" ||
+    pathname.startsWith("/account/") ||
+    pathname === "/organization" ||
+    pathname.startsWith("/organization/") ||
+    pathname === "/admin" ||
+    pathname.startsWith("/admin/") ||
+    pathname === "/patient" ||
+    pathname.startsWith("/patient/") ||
+    pathname === "/kids" ||
+    pathname.startsWith("/kids/") ||
+    pathname === "/adult" ||
+    pathname.startsWith("/adult/") ||
+    pathname === "/senior" ||
+    pathname.startsWith("/senior/")
+  );
+}
+
 export function proxy(request: NextRequest): NextResponse {
   const incomingRequestId = request.headers.get(REQUEST_ID_HEADER)?.trim();
   const requestId =
@@ -27,25 +46,21 @@ export function proxy(request: NextRequest): NextResponse {
 
   const pathname = request.nextUrl.pathname;
 
-  if (
-    pathname === "/account" ||
-    pathname.startsWith("/account/") ||
-    pathname === "/organization" ||
-    pathname.startsWith("/organization/") ||
-    pathname === "/admin" ||
-    pathname.startsWith("/admin/")
-  ) {
+  if (isProtectedUiPath(pathname)) {
     const sessionCookie = getSessionCookie(request);
     if (!sessionCookie) {
       const loginUrl = new URL("/login", request.url);
       const safeNext = sanitizeRedirectPath(
         `${pathname}${request.nextUrl.search}`,
-        "/account",
+        "/patient/dashboard",
       );
       loginUrl.searchParams.set("next", safeNext);
       const redirectResponse = NextResponse.redirect(loginUrl);
       redirectResponse.headers.set(REQUEST_ID_HEADER, requestId);
-      redirectResponse.headers.set("Cache-Control", "no-store, max-age=0");
+      redirectResponse.headers.set(
+        "Cache-Control",
+        "private, no-store, max-age=0",
+      );
       return redirectResponse;
     }
   }
@@ -61,16 +76,8 @@ export function proxy(request: NextRequest): NextResponse {
 
   response.headers.set(REQUEST_ID_HEADER, requestId);
 
-  if (
-    pathname.startsWith("/api/") ||
-    pathname === "/account" ||
-    pathname.startsWith("/account/") ||
-    pathname === "/organization" ||
-    pathname.startsWith("/organization/") ||
-    pathname === "/admin" ||
-    pathname.startsWith("/admin/")
-  ) {
-    response.headers.set("Cache-Control", "no-store, max-age=0");
+  if (pathname.startsWith("/api/") || isProtectedUiPath(pathname)) {
+    response.headers.set("Cache-Control", "private, no-store, max-age=0");
   }
 
   return response;

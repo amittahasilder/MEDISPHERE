@@ -1,28 +1,75 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 :root {
   --ms-bg: #f8fafc;
   --ms-surface: #ffffff;
+  --ms-surface-subtle: #f1f5f9;
   --ms-border: #e2e8f0;
   --ms-ink: #0f172a;
   --ms-muted: #475569;
   --ms-accent: #0d9488;
+  --ms-accent-hover: #0f766e;
+  --ms-accent-soft: #f0fdfa;
   --ms-clinical-blue: #2563eb;
+  --ms-clinical-blue-soft: #eff6ff;
   --ms-wellness-green: #10b981;
+  --ms-wellness-green-soft: #ecfdf5;
+  --ms-danger: #dc2626;
+  --ms-danger-soft: #fef2f2;
+  --ms-warning: #d97706;
+  --ms-warning-soft: #fffbeb;
 }
 
+html.dark {
+  --ms-bg: #0b1120;
+  --ms-surface: #0f172a;
+  --ms-surface-subtle: #1e293b;
+  --ms-border: #1e293b;
+  --ms-ink: #f8fafc;
+  --ms-muted: #94a3b8;
+  --ms-accent: #14b8a6;
+  --ms-accent-hover: #0d9488;
+  --ms-accent-soft: #042f2e;
+  --ms-clinical-blue: #60a5fa;
+  --ms-clinical-blue-soft: #172554;
+  --ms-wellness-green: #34d399;
+  --ms-wellness-green-soft: #064e3b;
+  --ms-danger: #f87171;
+  --ms-danger-soft: #450a0a;
+  --ms-warning: #fbbf24;
+  --ms-warning-soft: #451a03;
+}
+
+html,
 body {
   background-color: var(--ms-bg);
   color: var(--ms-ink);
   font-family:
+    var(--font-inter),
+    var(--font-bengali),
     ui-sans-serif,
     system-ui,
     -apple-system,
     BlinkMacSystemFont,
     "Segoe UI",
-    Roboto,
-    "Helvetica Neue",
-    Arial,
     sans-serif;
   -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--ms-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
