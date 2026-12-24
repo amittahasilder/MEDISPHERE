@@ -8,6 +8,13 @@ export interface PatientUiMessages {
     readonly profile: string;
     readonly healthSummary: string;
     readonly emergencyContacts: string;
+    readonly familyPrivacyHeading: string;
+    readonly family: string;
+    readonly dependents: string;
+    readonly guardians: string;
+    readonly caregivers: string;
+    readonly consents: string;
+    readonly accessHistory: string;
     readonly zonesHeading: string;
     readonly kidsZone: string;
     readonly adultZone: string;
@@ -214,6 +221,13 @@ const EN_MESSAGES: PatientUiMessages = {
     profile: "My Profile",
     healthSummary: "Health Summary",
     emergencyContacts: "Emergency Contacts",
+    familyPrivacyHeading: "Family & Privacy",
+    family: "Family Workspace",
+    dependents: "Children & Dependents",
+    guardians: "Guardian Authority",
+    caregivers: "Caregivers",
+    consents: "Privacy & Consents",
+    accessHistory: "Access History",
     zonesHeading: "Age-Based Zones",
     kidsZone: "Kids Zone",
     adultZone: "Adult Zone",
@@ -464,6 +478,13 @@ const BN_MESSAGES: PatientUiMessages = {
     profile: "আমার প্রোফাইল",
     healthSummary: "স্বাস্থ্য সারসংক্ষেপ",
     emergencyContacts: "জরুরি যোগাযোগ",
+    familyPrivacyHeading: "পরিবার ও গোপনীয়তা",
+    family: "পরিবার ওয়ার্কস্পেস",
+    dependents: "শিশু ও নির্ভরশীল",
+    guardians: "অভিভাবকত্ব",
+    caregivers: "কেয়ারগিভার",
+    consents: "গোপনীয়তা ও সম্মতি",
+    accessHistory: "অ্যাক্সেস ইতিহাস",
     zonesHeading: "বয়সভিত্তিক জোন",
     kidsZone: "কিডস জোন",
     adultZone: "অ্যাডাল্ট জোন",

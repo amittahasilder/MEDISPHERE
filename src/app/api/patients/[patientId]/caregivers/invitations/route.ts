@@ -4,6 +4,7 @@ import {
   executeWithOptionalIdempotency,
   extractIdempotencyKey,
   inviteCaregiver,
+  listCaregiverInvitations,
 } from "@/modules/patients";
 import { requireVerifiedActiveActor } from "@/platform/authz/server";
 import {
@@ -11,10 +12,44 @@ import {
   getRequestMetadata,
   handlePrivateRouteError,
   jsonPrivateNoStore,
+  parsePaginationParams,
   readJsonBody,
 } from "@/platform/http/route-helpers";
 
 export const dynamic = "force-dynamic";
+
+export async function GET(
+  request: NextRequest,
+  context: { params: Promise<{ patientId: string }> },
+) {
+  const { requestId } = getRequestMetadata(request);
+  try {
+    const { patientId } = await context.params;
+    const actor = await requireVerifiedActiveActor(request.headers);
+    const { limit, offset } = parsePaginationParams(
+      request.nextUrl.searchParams,
+    );
+    const invitations = await listCaregiverInvitations({
+      actor,
+      patientId,
+      limit,
+      offset,
+      requestId,
+    });
+    return jsonPrivateNoStore(
+      {
+        patientId,
+        invitations,
+        pagination: { limit, offset, count: invitations.length },
+        requestId,
+      },
+      200,
+      requestId,
+    );
+  } catch (error) {
+    return handlePrivateRouteError(error, requestId);
+  }
+}
 
 export async function POST(
   request: NextRequest,

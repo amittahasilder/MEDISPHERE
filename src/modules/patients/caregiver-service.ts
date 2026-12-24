@@ -839,3 +839,97 @@ export async function listCaregiverRelationships(params: {
     },
   );
 }
+
+/**
+ * Lists caregiver invitations sent for an authorized patient (NEVER returns tokenHash).
+ */
+export async function listCaregiverInvitations(params: {
+  readonly actor: VerifiedAuthActor;
+  readonly patientId: string;
+  readonly limit?: number;
+  readonly offset?: number;
+  readonly requestId: string;
+  readonly prisma?: PrismaClient;
+}) {
+  if (!z.string().uuid().safeParse(params.patientId).success) {
+    throw new ValidationError("patientId must be a valid UUID.");
+  }
+  const prisma = params.prisma ?? getPrismaClient();
+  const take = Math.min(Math.max(params.limit ?? 20, 1), 50);
+  const skip = Math.max(params.offset ?? 0, 0);
+
+  await authorizePatientSubjectAccess({
+    actor: params.actor,
+    patientId: params.patientId,
+    action: "PATIENT_CONSENT_MANAGE",
+    requestId: params.requestId,
+    prisma,
+  });
+
+  return withPlatformSystemTransaction(
+    prisma,
+    {
+      actorUserId: params.actor.userId,
+      actorScope: "SYSTEM",
+      requestId: params.requestId,
+    },
+    async (tx) =>
+      tx.caregiverInvitation.findMany({
+        where: { patientId: params.patientId },
+        select: {
+          id: true,
+          patientId: true,
+          invitedEmail: true,
+          relationshipLabel: true,
+          proposedScope: true,
+          status: true,
+          expiresAt: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: "desc" },
+        take,
+        skip,
+      }),
+  );
+}
+
+/**
+ * Lists incoming caregiver invitations addressed to the authenticated user's verified email.
+ * Never exposes tokenHash or private patient health details.
+ */
+export async function listMyIncomingCaregiverInvitations(params: {
+  readonly actor: VerifiedAuthActor;
+  readonly requestId: string;
+  readonly prisma?: PrismaClient;
+}) {
+  requireActiveVerifiedPatientActor(params.actor);
+  const prisma = params.prisma ?? getPrismaClient();
+
+  return withPlatformSystemTransaction(
+    prisma,
+    {
+      actorUserId: params.actor.userId,
+      actorScope: "SYSTEM",
+      requestId: params.requestId,
+    },
+    async (tx) =>
+      tx.caregiverInvitation.findMany({
+        where: {
+          invitedEmail: params.actor.email.toLowerCase(),
+          status: "PENDING",
+        },
+        select: {
+          id: true,
+          patientId: true,
+          invitedEmail: true,
+          relationshipLabel: true,
+          proposedScope: true,
+          status: true,
+          expiresAt: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: "desc" },
+        take: 25,
+      }),
+  );
+}

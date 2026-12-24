@@ -9,17 +9,22 @@ import {
   ChevronLeft,
   ChevronRight,
   CreditCard,
+  FileClock,
+  HandHeart,
   HeartPulse,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   Moon,
   PhoneCall,
   Shield,
+  ShieldCheck,
   Sparkles,
   Sun,
   User,
   UserCheck,
+  Users,
   X,
   AlertTriangle,
 } from "lucide-react";
@@ -218,6 +223,38 @@ export function PatientShell({
     [messages],
   );
 
+  const familyPrivacyLinks = useMemo(
+    () => [
+      { href: "/patient/family", label: messages.nav.family, icon: Users },
+      {
+        href: "/patient/dependents",
+        label: messages.nav.dependents,
+        icon: Baby,
+      },
+      {
+        href: "/patient/guardians",
+        label: messages.nav.guardians,
+        icon: ShieldCheck,
+      },
+      {
+        href: "/patient/caregivers",
+        label: messages.nav.caregivers,
+        icon: HandHeart,
+      },
+      {
+        href: "/patient/consents",
+        label: messages.nav.consents,
+        icon: Lock,
+      },
+      {
+        href: "/patient/access-history",
+        label: messages.nav.accessHistory,
+        icon: FileClock,
+      },
+    ],
+    [messages],
+  );
+
   const accountLinks = useMemo(
     () => [
       {
@@ -337,6 +374,19 @@ export function PatientShell({
               <nav className="space-y-1">
                 {primaryLinks.map((item) => renderNavItem(item, collapsed))}
               </nav>
+
+              <div className="border-t border-[var(--ms-border)] pt-3">
+                {!collapsed && (
+                  <p className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-[var(--ms-muted)]">
+                    {messages.nav.familyPrivacyHeading}
+                  </p>
+                )}
+                <nav className="space-y-1">
+                  {familyPrivacyLinks.map((item) =>
+                    renderNavItem(item, collapsed),
+                  )}
+                </nav>
+              </div>
 
               <div className="border-t border-[var(--ms-border)] pt-3">
                 {!collapsed && (
@@ -512,6 +562,16 @@ export function PatientShell({
                     renderNavItem(item, false, () => setMobileMenuOpen(false)),
                   )}
                 </nav>
+                <div className="border-t border-[var(--ms-border)] pt-3">
+                  <p className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-[var(--ms-muted)]">
+                    {messages.nav.familyPrivacyHeading}
+                  </p>
+                  <nav className="space-y-1">
+                    {familyPrivacyLinks.map((item) =>
+                      renderNavItem(item, false, () => setMobileMenuOpen(false)),
+                    )}
+                  </nav>
+                </div>
                 <div className="border-t border-[var(--ms-border)] pt-3">
                   <p className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-[var(--ms-muted)]">
                     {messages.nav.zonesHeading}

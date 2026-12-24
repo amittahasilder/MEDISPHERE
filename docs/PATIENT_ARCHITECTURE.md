@@ -69,3 +69,9 @@ All 45 patient, family, guardian, caregiver, consent, and baseline health Route 
 - **Authenticated Routes:** `/patient/dashboard`, `/patient/profile`, `/patient/health-summary`, `/patient/emergency-contacts`, `/kids`, `/adult`, `/senior` — each protected by both `src/proxy.ts` (`Cache-Control: private, no-store, max-age=0`) and Server Component `requireVerifiedPageActor()`.
 - **Client Privacy Guarantees:** All fetches use `cache: "no-store"` and `AbortController` cancellation on subject/dependent switches (clearing previous subject state immediately so prior patient data never flashes); medical data is never written to `localStorage` or `sessionStorage`.
 - **Deferred to STEP 07E-3:** Full Family Workspace UI, Compliance Guardian Verification Queue UI, Caregiver Invitation/Delegation UI, and Explicit Consent Administration UI.
+
+## 8. STEP 07E-3 Family, Guardian, Caregiver & Privacy Portals
+
+- **Completed Routes (8):** `/patient/family`, `/patient/family/invitations`, `/patient/dependents`, `/patient/guardians`, `/patient/caregivers`, `/patient/consents`, `/patient/access-history`, and `/admin/guardians`.
+- **Read-Only Invitation Listing Endpoints Added:** `GET /api/families/invitations`, `GET /api/caregivers/invitations`, and `GET /api/patients/[patientId]/caregivers/invitations` — strictly returning non-sensitive invitation metadata (`id`, `invitedEmail`, `status`, `expiresAt`) and never exposing `tokenHash` or raw tokens.
+- **Consent & Governance UI Invariants:** Explicit opt-in consent categories (zero preselected), mandatory 5-disclosure review modal before granting, immediate UI invalidation after revocation, dependent-switch `AbortController` cancellation, and server-side `GUARDIAN_VERIFICATION_QUEUE_READ` / `GUARDIAN_VERIFICATION_REVIEW` + MFA gating on `/admin/guardians`.
